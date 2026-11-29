@@ -54,10 +54,13 @@ def pixabay_video(keywords, min_dur):
     key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key:
         return None
-    for q in [keywords, keywords.split(",")[0], "city", "crowd"]:
+    cands = [keywords] + [k for k in keywords.split(",")] + ["seoul city", "city", "crowd"]
+    seen_q = []
+    for q in cands:
         q = q.strip()
-        if not q:
+        if not q or q in seen_q:
             continue
+        seen_q.append(q)
         if q not in _bg_cache:
             url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode({"key": key, "q": q, "per_page": 20, "safesearch": "true"})
             try:
@@ -109,9 +112,14 @@ def ass_escape(s):
     return s.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
-def write_ass(path, title, text, dur):
-    lines = wrap(text)
-    chunks = [lines[i:i + 2] for i in range(0, len(lines), 2)] or [[text]]
+def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None):
+    if subs:
+        # 대본에서 자막 끊는 위치를 직접 지정: 항목 하나 = 화면 한 번, \n = 줄바꿈
+        chunks = [[x.strip() for x in str(s).split("\n") if x.strip()] for s in subs]
+        chunks = [c for c in chunks if c] or [[text]]
+    else:
+        lines = wrap(text)
+        chunks = [lines[i:i + 2] for i in range(0, len(lines), 2)] or [[text]]
     total_chars = sum(len("".join(c)) for c in chunks) or 1
     t, events = 0.0, []
     newline = "\\N"
@@ -120,7 +128,14 @@ def write_ass(path, title, text, dur):
         body = newline.join(ass_escape(x) for x in c)
         events.append(f"Dialogue: 0,{ass_time(t)},{ass_time(min(dur, t + d))},Sub,,0,0,0,,{body}")
         t += d
-    title_lines = newline.join(ass_escape(x) for x in wrap(title, 15)[:2])
+    tl = title_lines if title_lines else wrap(title, 15)[:2]
+    title_lines = newline.join(ass_escape(x) for x in tl[:2])
+    card_event = ""
+    if card and card.get("big"):
+        big = ass_escape(str(card["big"]))
+        small = ass_escape(str(card.get("small", "")))
+        body = big + (f"{newline}{{\\fs58}}{small}" if small else "")
+        card_event = f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},Card,,0,0,0,,{{\\pos(540,820)}}{body}\n"
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -132,6 +147,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Sub,{FONT},88,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,2,60,60,560,1
 Style: Title,{FONT},62,&H00FFFFFF,&H00FFFFFF,&H00000000,&HD0102080,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,170,1
 Style: Brand,{FONT},44,&H0000D7FF,&H0000D7FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,8,60,60,90,1
+Style: Card,{FONT},118,&H0000D7FF,&H0000D7FF,&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,26,0,5,60,60,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -139,15 +155,15 @@ Dialogue: 0,{ass_time(0)},{ass_time(dur)},Brand,,0,0,0,,구국열사
 Dialogue: 0,{ass_time(0)},{ass_time(dur)},Title,,0,0,0,,{title_lines}
 """
     with open(path, "w", encoding="utf-8") as f:
-        f.write(header + "\n".join(events) + "\n")
+        f.write(header + card_event + "\n".join(events) + "\n")
 
 
-def make_scene(i, scene, title, rate):
+def make_scene(i, scene, title, rate, title_lines=None):
     audio = f"s{i}.mp3"
     engine = tts(scene["text"], audio, rate)
     dur = duration(audio) + 0.35
     ass = f"s{i}.ass"
-    write_ass(ass, title, scene["text"], dur)
+    write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines)
     bg = pixabay_video(scene.get("keywords") or "city", dur)
     out = f"scene{i}.mp4"
     vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30,eq=brightness=-0.12:saturation=0.85,subtitles={ass}"
@@ -167,7 +183,7 @@ def render(job):
         _credits.clear()
         parts, total, engines = [], 0.0, set()
         for i, sc in enumerate(script["scenes"]):
-            p, d, eng = make_scene(i, sc, title, rate)
+            p, d, eng = make_scene(i, sc, title, rate, script.get("title_lines"))
             parts.append(p)
             total += d
             engines.add(eng)
