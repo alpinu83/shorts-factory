@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Collect and send candidates
         env:
-          HUB_URL: https://ai-ceo-hub.onrender.com
+          HUB_URL: ${{ vars.CEO_HUB_URL || 'https://ai-ceo-hub.onrender.com' }}  # 호스팅을 옮기면 저장소 Variables의 CEO_HUB_URL만 변경
           SHORTS_HOOK_TOKEN: ${{ secrets.SHORTS_HOOK_TOKEN }}
           YT_API_KEY: ${{ secrets.YT_API_KEY }}
           BATCH: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}
