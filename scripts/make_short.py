@@ -327,9 +327,9 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{FONT},98,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,8,4,5,40,40,0,1
 Style: Hook,{FONT},118,&H00FFFFFF,&H00FFFFFF,&H00000000,&HA0000000,-1,0,0,0,100,100,-2,0,1,10,6,5,50,50,0,1
-Style: Topic,{FONT_REG},44,&H00FFFFFF,&H00FFFFFF,&H64000000,&H64000000,-1,0,0,0,100,100,0,0,3,14,0,8,90,90,160,1
-Style: Badge,{FONT},40,&H00FFFFFF,&H00FFFFFF,&H00{FACT_BGR},&H00{FACT_BGR},-1,0,0,0,100,100,0,0,3,12,0,8,90,90,250,1
-Style: Brand,{FONT},38,&H0000D2FF,&H0000D2FF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,3,0,8,60,60,92,1
+Style: Topic,{FONT_REG},50,&H00FFFFFF,&H00FFFFFF,&H64000000,&H64000000,-1,0,0,0,100,100,0,0,3,14,0,8,90,90,168,1
+Style: Badge,{FONT},50,&H00FFFFFF,&H00FFFFFF,&H00{FACT_BGR},&H00{FACT_BGR},-1,0,0,0,100,100,0,0,3,12,0,8,90,90,268,1
+Style: Brand,{FONT},44,&H0000D2FF,&H0000D2FF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,3,0,8,60,60,92,1
 Style: Stat,{FONT},240,&H0000D2FF,&H0000D2FF,&H00000000,&H96000000,-1,0,0,0,100,100,-4,0,1,10,8,5,40,40,0,1
 Style: StatLabel,{FONT},66,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,4,5,40,40,0,1
 Style: Bar,{FONT_REG},10,&H0000D2FF,&H0000D2FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
@@ -406,15 +406,32 @@ def auto_stat(sc):
     return False
 
 
+TRIM_END = "areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.08,areverse"
+TRIM_START = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.03"
+
+
+def trim_audio(src, out, start=False):
+    """TTS 앞뒤 무음 줄이기(장면은 뒤쪽만 잘라 단어 시간 유지, 훅은 앞뒤 모두)."""
+    af = f"{TRIM_START},{TRIM_END}" if start else TRIM_END
+    try:
+        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-af", af, "-ar", "44100", "-ac", "2", out])
+        if duration(out) > 0.3:
+            return out
+    except Exception as e:  # noqa: BLE001
+        print(f"무음 정리 생략: {str(e)[:120]}")
+    return src
+
+
 def make_scene(i, sc, title, hook, rate, stat_budget):
-    audio = f"s{i}.mp3"
-    engine, raw = tts(sc["text"], audio, rate)
+    engine, raw = tts(sc["text"], f"s{i}.mp3", rate)
+    audio = trim_audio(f"s{i}.mp3", f"s{i}.wav")
     voice_dur = duration(audio)
     lead = 0.0
     if i == 0:
-        tts(hook, "hook.mp3", "+12%")
-        lead = max(1.4, duration("hook.mp3") + 0.25)
-    dur = lead + voice_dur + 0.2
+        tts(hook, "hook_raw.mp3", "+22%")
+        hook_audio = trim_audio("hook_raw.mp3", "hook.wav", start=True)
+        lead = max(1.3, duration(hook_audio) + 0.12)
+    dur = lead + voice_dur + 0.12
     words = [(s + lead, d, t) for s, d, t in word_times(sc["text"], raw, voice_dur)]
     if i > 0 and stat_budget[0] > 0 and sc["visual"]["type"] != "stat" and auto_stat(sc):
         stat_budget[0] -= 1
@@ -436,8 +453,8 @@ def make_scene(i, sc, title, hook, rate, stat_budget):
     inputs = ["-i", f"bg{i}.mp4", "-i", audio]
     ms = int(lead * 1000)
     if i == 0:
-        vf = f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.55:t=fill:enable='lt(t,{lead:.2f})',{vf}"
-        inputs += ["-i", "hook.mp3"]
+        vf = f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.38:t=fill:enable='lt(t,{lead:.2f})',{vf}"
+        inputs += ["-i", hook_audio]
         af = f"[1:a]adelay={ms}|{ms}[s];[2:a]aresample=44100[h];[h][s]amix=inputs=2:duration=longest:normalize=0,apad[a]"
     else:
         af = "[1:a]apad[a]"
