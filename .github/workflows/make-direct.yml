@@ -1,0 +1,54 @@
+name: make-direct
+
+# CEO Hub 없이 저장소의 대본 파일(jobs/*.json)로 쇼츠를 만들어 구국열사 채널에 비공개 업로드
+on:
+  workflow_dispatch:
+    inputs:
+      jobs_file:
+        description: "대본 파일 경로 (예: jobs/2026-11-30.json)"
+        required: true
+      voice:
+        description: "음성 (ko-KR-InJoonNeural 남성 / ko-KR-SunHiNeural 여성 / ko-KR-HyunsuMultilingualNeural 남성2)"
+        required: false
+        default: "ko-KR-InJoonNeural"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: make-shorts
+  cancel-in-progress: false
+
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg, Korean font, TTS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /dev/null
+          pip install -q edge-tts gTTS
+      - name: Render and upload (private)
+        env:
+          HUB_URL: http://127.0.0.1:9
+          TTS_VOICE: ${{ inputs.voice }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          SHORTS_HOOK_TOKEN: ""
+        run: python3 scripts/make_short.py "${{ inputs.jobs_file }}"
+      - name: Keep preview frames
+        if: always()
+        run: |
+          mkdir -p previews
+          for f in short_*.mp4; do [ -f "$f" ] && ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=540:-1 "previews/${f%.mp4}.jpg" || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: previews
+          path: previews/
+          if-no-files-found: ignore
+          retention-days: 3
