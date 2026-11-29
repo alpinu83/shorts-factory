@@ -1,0 +1,76 @@
+name: render-preview
+
+# 제작기 v2 화질 시험: 시험 대본으로 쇼츠를 만들기만 하고 업로드하지 않음 (YouTube·CEO Hub 연결 없음)
+# 결과 영상과 장면 미리보기(콘택트 시트)는 실행 기록의 Artifacts에서 내려받기
+on:
+  push:
+    branches: ["quality/**"]
+    paths: ["scripts/make_short.py", ".github/workflows/render-preview.yml"]
+  workflow_dispatch:
+    inputs:
+      voice:
+        description: "음성 (ko-KR-InJoonNeural 남성 / ko-KR-SunHiNeural 여성 / ko-KR-HyunsuMultilingualNeural 남성2)"
+        required: false
+        default: "ko-KR-InJoonNeural"
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg, Korean fonts, TTS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-noto-cjk-extra > /dev/null
+          pip install -q edge-tts gTTS
+          python3 -m py_compile scripts/make_short.py
+          fc-list : family | grep -i "CJK KR" | sort -u | head -n 5
+      - name: Write sample script (v2 format)
+        run: |
+          cat > jobs.json <<'JSON'
+          [{"id":"preview","script":{
+            "title":"[시험] 지지율 41%, 숫자와 해석을 구분하자",
+            "hook":"지지율 41%, 진짜 오른 걸까?",
+            "scenes":[
+              {"text":"지지율이 41%로 올랐다는 기사가 쏟아졌습니다. 그런데 이 숫자, 그대로 믿어도 될까요?","keywords":"newspaper, smartphone news","emphasis":["41%"]},
+              {"label":"fact","source":"시험통신","text":"이번 조사에서 긍정 평가는 41%, 부정 평가는 52%였습니다.","keywords":"survey, statistics","visual":{"type":"stat","value":"41%","label":"긍정 평가"}},
+              {"label":"fact","source":"시험통신","text":"지난주보다 1%p 올랐고, 2주 연속 상승했습니다.","keywords":"chart, data screen","emphasis":["2주 연속"]},
+              {"label":"opinion","text":"하지만 1%p는 오차 범위 안입니다. 상승이라고 단정하기는 이릅니다.","keywords":"crowd street","emphasis":["오차 범위"]},
+              {"label":"opinion","text":"숫자는 사실이고, 해석은 의견입니다. 둘을 구분해서 보셔야 합니다.","keywords":"city night"},
+              {"text":"여러분은 이 숫자를 어떻게 보시나요? 댓글로 의견을 남겨 주세요.","keywords":"seoul night street"}
+            ],
+            "sources":[],"hashtags":["#시험"]}}]
+          JSON
+      - name: Render only (no upload)
+        env:
+          NO_UPLOAD: "1"
+          TTS_VOICE: ${{ inputs.voice || 'ko-KR-InJoonNeural' }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python3 scripts/make_short.py jobs.json
+      - name: Contact sheet + checks
+        if: always()
+        run: |
+          f=$(ls short_*.mp4 2>/dev/null | head -n1)
+          [ -z "$f" ] && exit 0
+          ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate:format=duration,bit_rate -of default=nw=1 "$f"
+          ffmpeg -hide_banner -i "$f" -af ebur128 -f null - 2>&1 | grep -E "^\s+I:" | tail -n1 || true
+          mkdir -p out
+          for t in 0.3 1.2 2.5 4 6 9 12 16 20 25 30 36; do
+            ffmpeg -y -loglevel error -ss $t -i "$f" -frames:v 1 -vf scale=360:-1 "out/t_$(printf '%05.1f' $t).jpg" || true
+          done
+          ffmpeg -y -loglevel error -pattern_type glob -i 'out/t_*.jpg' -vf tile=6x2:padding=6:color=white sheet.jpg || true
+          cp "$f" preview.mp4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview
+          path: |
+            preview.mp4
+            sheet.jpg
+            out/*.jpg
+          if-no-files-found: ignore
+          retention-days: 5
