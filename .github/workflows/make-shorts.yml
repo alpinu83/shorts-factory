@@ -41,11 +41,11 @@ jobs:
           print("제작할 대본:", len(jobs), [j["script"]["title"] for j in jobs])
           out.write(f"has_jobs={'true' if jobs else 'false'}\n")
           PY
-      - name: Install ffmpeg, Korean font, TTS
+      - name: Install ffmpeg, Korean fonts, TTS
         if: steps.claim.outputs.has_jobs == 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /dev/null
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-noto-cjk-extra > /dev/null
           pip install -q edge-tts gTTS
       - name: Render and upload (private)
         if: steps.claim.outputs.has_jobs == 'true'
