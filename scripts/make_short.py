@@ -245,8 +245,8 @@ def render(job):
             break
         print(f"길이 {total:.1f}초 → 더 빠르게 다시 낭독")
     new_ids = [x for x in _used if x not in _blocked]
-    _blocked.update(new_ids)
-    _run_new.extend(new_ids)
+    _blocked.update(new_ids)  # 같은 실행의 다른 편과 겹치지 않게
+    job["_new_clips"] = new_ids  # 업로드에 성공한 편만 배경 기록에 남김
     with open("list.txt", "w") as f:
         f.write("\n".join(f"file '{p}'" for p in parts))
     final = f"short_{job['id']}.mp4"
@@ -436,12 +436,16 @@ def main():
                 print(f"[시험 모드] 업로드 생략: {final} {dur:.1f}초 배경={_credits}")
                 continue
             res = upload(final, f"{s['title']} #Shorts"[:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
+            _run_new.extend(job.get("_new_clips", []))
+            print(f"[업로드] {job['id']} → {res.get('url')}")
             report(job["id"], {"ok": True, "videoId": res["videoId"], "url": res["url"], "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
         except SystemExit as e:
             failed += 1
+            print(f"[실패] {job.get('id')}: {str(e)[:300]}")
             report(job["id"], {"ok": False, "error": str(e)[:300], "runUrl": run_url})
         except Exception as e:  # noqa: BLE001
             failed += 1
+            print(f"[실패] {job.get('id')}: {type(e).__name__}: {str(e)[:300]}")
             report(job["id"], {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}", "runUrl": run_url})
     if os.environ.get("DRY_RUN", "").strip() not in ("1", "yes", "true"):
         save_history()
