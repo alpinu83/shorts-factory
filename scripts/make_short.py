@@ -20,6 +20,16 @@ HUB = os.environ.get("HUB_URL", "https://ai-ceo-hub.onrender.com").rstrip("/")
 VOICE = os.environ.get("TTS_VOICE", "ko-KR-InJoonNeural")
 FONT = "Noto Sans CJK KR"
 W, H = 1080, 1920
+WW, WH = 1920, 1080  # 주간 정리(긴 영상) 가로 해상도
+
+# 팀장이 고른 형식마다 색·이름표를 달리해 "같은 틀 반복"으로 보이지 않게 (ASS 색: &HAABBGGRR)
+FORMAT_STYLE = {
+    "issue": {"name": "오늘의 쟁점", "accent": "&H0000D7FF", "title_bg": "&HD0102080"},
+    "numbers": {"name": "숫자로 보는 뉴스", "accent": "&H00FFC83C", "title_bg": "&HD0603A10"},
+    "quotes": {"name": "발언 비교", "accent": "&H003C9CFF", "title_bg": "&HD0103A6A"},
+    "qa": {"name": "3문 3답", "accent": "&H0078E05A", "title_bg": "&HD0204A18"},
+}
+VIEW_LABEL = "구국열사의 시각 · 의견"
 
 
 def run(cmd):
@@ -67,7 +77,7 @@ _used = set()
 _credits = []
 
 
-def pixabay_video(keywords, min_dur):
+def pixabay_video(keywords, min_dur, exclude=None):
     key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key:
         return None
@@ -87,7 +97,8 @@ def pixabay_video(keywords, min_dur):
             except Exception as e:  # noqa: BLE001
                 print(f"pixabay 검색 실패({q}): {type(e).__name__}")
                 _bg_cache[q] = []
-        hits = [h for h in _bg_cache[q] if h["id"] not in _used and not any(b in str(h.get("tags", "")).lower() for b in BAD_TAGS)]
+        skip = _used if exclude is None else exclude
+        hits = [h for h in _bg_cache[q] if h["id"] not in skip and not any(b in str(h.get("tags", "")).lower() for b in BAD_TAGS)]
         # 태그에 검색어가 실제로 들어 있는 영상 우선 (예: seoul 검색이면 seoul 태그)
         words = [w for w in q.lower().split() if len(w) > 2]
         tagged = [h for h in hits if all(w in str(h.get("tags", "")).lower() for w in words)]
@@ -136,7 +147,9 @@ def ass_escape(s):
     return s.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
-def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None):
+def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None, fmt=None, view=False):
+    style = FORMAT_STYLE.get(fmt or "issue", FORMAT_STYLE["issue"])
+    brand = "구국열사" + (f" · {style['name']}" if fmt else "")
     if subs:
         # 대본에서 자막 끊는 위치를 직접 지정: 항목 하나 = 화면 한 번, \n = 줄바꿈
         chunks = [[x.strip() for x in str(s).split("\n") if x.strip()] for s in subs]
@@ -160,6 +173,8 @@ def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None):
         small = ass_escape(str(card.get("small", "")))
         body = big + (f"{newline}{{\\fs58}}{small}" if small else "")
         card_event = f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},Card,,0,0,0,,{{\\pos(540,820)}}{body}\n"
+    if view:
+        card_event += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},ViewTag,,0,0,0,,{{\\pos(540,1150)}}{VIEW_LABEL}\n"
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -169,25 +184,26 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{FONT},88,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,2,60,60,560,1
-Style: Title,{FONT},62,&H00FFFFFF,&H00FFFFFF,&H00000000,&HD0102080,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,170,1
-Style: Brand,{FONT},44,&H0000D7FF,&H0000D7FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,8,60,60,90,1
-Style: Card,{FONT},118,&H0000D7FF,&H0000D7FF,&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,26,0,5,60,60,0,1
+Style: Title,{FONT},62,&H00FFFFFF,&H00FFFFFF,&H00000000,{style['title_bg']},-1,0,0,0,100,100,0,0,3,18,0,8,70,70,170,1
+Style: Brand,{FONT},44,{style['accent']},{style['accent']},&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,8,60,60,90,1
+Style: Card,{FONT},118,{style['accent']},{style['accent']},&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,26,0,5,60,60,0,1
+Style: ViewTag,{FONT},52,&H00000000,&H00000000,{style['accent']},{style['accent']},-1,0,0,0,100,100,0,0,3,14,0,5,60,60,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,{ass_time(0)},{ass_time(dur)},Brand,,0,0,0,,구국열사
+Dialogue: 0,{ass_time(0)},{ass_time(dur)},Brand,,0,0,0,,{brand}
 Dialogue: 0,{ass_time(0)},{ass_time(dur)},Title,,0,0,0,,{title_lines}
 """
     with open(path, "w", encoding="utf-8") as f:
         f.write(header + card_event + "\n".join(events) + "\n")
 
 
-def make_scene(i, scene, title, rate, title_lines=None):
+def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     audio = f"s{i}.mp3"
     engine = tts(scene["text"], audio, rate)
     dur = duration(audio) + 0.35
     ass = f"s{i}.ass"
-    write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines)
+    write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines, fmt=fmt, view=bool(scene.get("view")))
     kw = scene.get("keywords") or "city"
     out = f"scene{i}.mp4"
     base = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30"
@@ -221,7 +237,7 @@ def render(job):
         _credits.clear()
         parts, total, engines = [], 0.0, set()
         for i, sc in enumerate(script["scenes"]):
-            p, d, eng = make_scene(i, sc, title, rate, script.get("title_lines"))
+            p, d, eng = make_scene(i, sc, title, rate, script.get("title_lines"), script.get("format"))
             parts.append(p)
             total += d
             engines.add(eng)
@@ -236,6 +252,142 @@ def render(job):
     final = f"short_{job['id']}.mp4"
     run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "-t", "59", final])
     return final, min(total, 59.0), engines
+
+
+# ── 주간 정리(긴 영상, 가로 16:9) ──
+WEEKLY_ACCENT = "&H0000D7FF"
+
+
+def write_ass_wide(path, heading, text, dur, card=None, view=False):
+    lines = wrap(text, 26)
+    chunks = [lines[i:i + 2] for i in range(0, len(lines), 2)] or [[text]]
+    total_chars = sum(len("".join(c)) for c in chunks) or 1
+    t, events = 0.0, []
+    newline = "\\N"
+    for c in chunks:
+        d = dur * len("".join(c)) / total_chars
+        events.append(f"Dialogue: 0,{ass_time(t)},{ass_time(min(dur, t + d))},Sub,,0,0,0,,{newline.join(ass_escape(x) for x in c)}")
+        t += d
+    extra = ""
+    if card and card.get("big"):
+        big = ass_escape(str(card["big"]))
+        small = ass_escape(str(card.get("small", "")))
+        body = big + (f"{newline}{{\\fs52}}{small}" if small else "")
+        extra += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},Card,,0,0,0,,{{\\pos(960,460)}}{body}\n"
+    if view:
+        extra += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},ViewTag,,0,0,0,,{{\\pos(960,760)}}{VIEW_LABEL}\n"
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {WW}
+PlayResY: {WH}
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,{FONT},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,2,120,120,80,1
+Style: Head,{FONT},46,&H00FFFFFF,&H00FFFFFF,&H00000000,&HD0102080,-1,0,0,0,100,100,0,0,3,14,0,7,60,60,50,1
+Style: Brand,{FONT},40,{WEEKLY_ACCENT},{WEEKLY_ACCENT},&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,9,60,60,50,1
+Style: Card,{FONT},104,{WEEKLY_ACCENT},{WEEKLY_ACCENT},&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,24,0,5,60,60,0,1
+Style: ViewTag,{FONT},48,&H00000000,&H00000000,{WEEKLY_ACCENT},{WEEKLY_ACCENT},-1,0,0,0,100,100,0,0,3,12,0,5,60,60,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,{ass_time(0)},{ass_time(dur)},Brand,,0,0,0,,구국열사 · 이번 주 정리
+Dialogue: 0,{ass_time(0)},{ass_time(dur)},Head,,0,0,0,,{ass_escape(heading)}
+"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(header + extra + "\n".join(events) + "\n")
+
+
+def make_wide_scene(i, scene, heading, rate, used_local):
+    audio = f"w{i}.mp3"
+    engine = tts(scene["text"], audio, rate)
+    dur = duration(audio) + 0.4
+    ass = f"w{i}.ass"
+    write_ass_wide(ass, heading, scene["text"], dur, card=scene.get("card"), view=bool(scene.get("view")))
+    out = f"wscene{i}.mp4"
+    base = f"scale={WW}:{WH}:force_original_aspect_ratio=increase,crop={WW}:{WH},setsar=1,fps=30"
+    look = f"eq=brightness=-0.15:saturation=0.85,subtitles={ass}"
+    n = max(1, min(4, int(dur // 7) + 1))  # 약 7초마다 배경 교체
+    bgs = []
+    for _ in range(n):
+        b = pixabay_video(scene.get("keywords") or "seoul city", dur / n + 0.5)
+        if not b:  # 이전 영상에서 쓴 배경도 허용(이번 영상 안에서만 안 겹치게)
+            b = pixabay_video(scene.get("keywords") or "seoul city", dur / n + 0.5, exclude=used_local)
+        if b:
+            bgs.append(b)
+            m = re.search(r"bg_(\d+)", b)
+            if m:
+                used_local.add(int(m.group(1)))
+    if not bgs:
+        inputs, parts = ["-f", "lavfi", "-i", f"color=c=0x1a1a2e:s={WW}x{WH}:r=30"], [f"[0:v]{base}[c0]"]
+    else:
+        inputs, parts = [], []
+        seg = dur / len(bgs)
+        for k, b in enumerate(bgs):
+            inputs += ["-stream_loop", "-1", "-i", b]
+            parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS[c{k}]")
+    nv = max(1, len(bgs))
+    joined = "".join(f"[c{k}]" for k in range(nv))
+    fc = ";".join(parts) + (f";{joined}concat=n={nv}:v=1:a=0[cv]" if nv > 1 else ";[c0]null[cv]") + f";[cv]{look}[v];[{nv}:a]apad=pad_dur=0.4[a]"
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-i", audio, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", out])
+    return out, dur, engine
+
+
+def render_weekly(job):
+    script = job["script"]
+    random.seed(str(job.get("id", script["title"])))
+    _used.clear()
+    _used.update(_blocked)
+    _credits.clear()
+    used_local = set()
+    parts, chapters, total, engines, i = [], [], 0.0, set(), 0
+    for ch in script.get("chapters", []):
+        chapters.append((total, ch.get("heading") or "이번 주 이슈"))
+        for sc in ch.get("scenes", []):
+            p, d, eng = make_wide_scene(i, sc, ch.get("heading") or "", "+5%", used_local)
+            parts.append(p)
+            total += d
+            engines.add(eng)
+            i += 1
+    new_ids = [x for x in _used if x not in _blocked]
+    _blocked.update(new_ids)
+    _run_new.extend(new_ids)
+    with open("wlist.txt", "w") as f:
+        f.write("\n".join(f"file '{p}'" for p in parts))
+    final = f"weekly_{job['id']}.mp4"
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "wlist.txt", "-c", "copy", final])
+    return final, total, engines, chapters
+
+
+def stamp(sec):
+    sec = int(sec)
+    return f"{sec // 60}:{sec % 60:02d}" if sec < 3600 else f"{sec // 3600}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+
+
+def describe_weekly(job, chapters):
+    s = job["script"]
+    src = "\n".join(f"- {u}" for u in s.get("sources", [])) or "- (출처 없음)"
+    credits = ", ".join(dict.fromkeys(_credits)) or "Pixabay"
+    # 유튜브 챕터: 첫 항목 0:00, 3개 이상, 각 10초 이상일 때 표시됨
+    marks = []
+    for start, heading in chapters:
+        if marks and start - marks[-1][0] < 10:
+            continue
+        marks.append((0 if not marks else start, heading))
+    chap = "\n".join(f"{stamp(t)} {h}" for t, h in marks) if len(marks) >= 3 else ""
+    tags = " ".join(h if h.startswith("#") else f"#{h}" for h in s.get("hashtags", []))
+    return f"""{s['title']}
+
+{chap}
+
+[출처]
+{src}
+
+[배경 영상] Pixabay (https://pixabay.com) — {credits}
+[안내] 이 영상은 AI 음성으로 제작되었습니다. 해설은 채널의 의견입니다.
+
+{tags}""".replace("\n\n\n", "\n\n")
 
 
 def describe(job):
@@ -270,8 +422,16 @@ def main():
     failed = 0
     for job in jobs:
         try:
-            final, dur, engines = render(job)
             s = job["script"]
+            if job.get("kind") == "weekly" or s.get("kind") == "weekly":
+                final, dur, engines, chapters = render_weekly(job)
+                if os.environ.get("DRY_RUN", "").strip() in ("1", "yes", "true"):
+                    print(f"[시험 모드] 주간 정리 업로드 생략: {final} {dur:.1f}초 챕터={len(chapters)}")
+                    continue
+                res = upload(final, s["title"][:100], describe_weekly(job, chapters), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
+                report(job["id"], {"ok": True, "videoId": res["videoId"], "url": f"https://youtu.be/{res['videoId']}", "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
+                continue
+            final, dur, engines = render(job)
             if os.environ.get("DRY_RUN", "").strip() in ("1", "yes", "true"):
                 print(f"[시험 모드] 업로드 생략: {final} {dur:.1f}초 배경={_credits}")
                 continue
