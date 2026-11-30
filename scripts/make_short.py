@@ -54,7 +54,7 @@ def pixabay_video(keywords, min_dur):
     key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key:
         return None
-    cands = [keywords] + [k for k in keywords.split(",")] + ["seoul city", "city", "crowd"]
+    cands = [k for k in keywords.split(",")] + ["seoul city", "city", "crowd"]
     seen_q = []
     for q in cands:
         q = q.strip()
@@ -231,6 +231,9 @@ def main():
         try:
             final, dur, engines = render(job)
             s = job["script"]
+            if os.environ.get("DRY_RUN", "").strip() in ("1", "yes", "true"):
+                print(f"[시험 모드] 업로드 생략: {final} {dur:.1f}초 배경={_credits}")
+                continue
             res = upload(final, f"{s['title']} #Shorts"[:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
             report(job["id"], {"ok": True, "videoId": res["videoId"], "url": res["url"], "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
         except SystemExit as e:
