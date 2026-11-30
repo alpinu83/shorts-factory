@@ -46,6 +46,21 @@ def tts(text, out, rate):
 
 
 _bg_cache = {}
+HIST_PATH = os.environ.get("CLIP_HISTORY", "clip_history.json")
+try:
+    _history = json.load(open(HIST_PATH, encoding="utf-8"))
+except Exception:  # noqa: BLE001
+    _history = []
+_blocked = set(_history)  # 이전 영상·이번 실행의 다른 편에서 이미 쓴 배경
+
+
+def save_history():
+    keep = (_history + [i for i in _run_new if i not in _history])[-800:]
+    with open(HIST_PATH, "w", encoding="utf-8") as f:
+        json.dump(keep, f)
+
+
+_run_new = []
 # 뉴스와 안 맞는 배경(그린스크린·동물·만화 등)은 거름
 BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract"]
 _used = set()
@@ -64,7 +79,7 @@ def pixabay_video(keywords, min_dur):
             continue
         seen_q.append(q)
         if q not in _bg_cache:
-            url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode({"key": key, "q": q, "per_page": 20, "safesearch": "true"})
+            url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode({"key": key, "q": q, "per_page": 50, "safesearch": "true"})
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
                 with urllib.request.urlopen(req, timeout=30) as r:
@@ -73,9 +88,10 @@ def pixabay_video(keywords, min_dur):
                 print(f"pixabay 검색 실패({q}): {type(e).__name__}")
                 _bg_cache[q] = []
         hits = [h for h in _bg_cache[q] if h["id"] not in _used and not any(b in str(h.get("tags", "")).lower() for b in BAD_TAGS)]
-        hits.sort(key=lambda h: (h.get("duration", 0) < min_dur, -h.get("views", 0)))
-        if hits:
-            h = random.choice(hits[:4])
+        long_enough = [h for h in hits if h.get("duration", 0) >= min_dur] or hits
+        long_enough.sort(key=lambda h: -h.get("views", 0))
+        if long_enough:
+            h = random.choice(long_enough[:12])
             _used.add(h["id"])
             v = h["videos"].get("medium") or h["videos"].get("small") or h["videos"].get("large")
             path = f"bg_{h['id']}.mp4"
@@ -166,14 +182,26 @@ def make_scene(i, scene, title, rate, title_lines=None):
     dur = duration(audio) + 0.35
     ass = f"s{i}.ass"
     write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines)
-    bg = pixabay_video(scene.get("keywords") or "city", dur)
+    kw = scene.get("keywords") or "city"
     out = f"scene{i}.mp4"
-    vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30,eq=brightness=-0.12:saturation=0.85,subtitles={ass}"
-    if bg:
-        inputs = ["-stream_loop", "-1", "-i", bg]
-    else:
+    base = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30"
+    look = f"eq=brightness=-0.12:saturation=0.85,subtitles={ass}"
+    # 4.5초 넘는 장면은 배경 2개로 나눠 화면이 자주 바뀌게
+    n = 2 if dur > 4.5 else 1
+    bgs = [b for b in (pixabay_video(kw, dur / n + 0.5) for _ in range(n)) if b]
+    inputs, parts = [], []
+    if not bgs:
         inputs = ["-f", "lavfi", "-i", f"color=c=0x1a1a2e:s={W}x{H}:r=30"]
-    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-i", audio, "-filter_complex", f"[0:v]{vf}[v];[1:a]apad=pad_dur=0.35[a]", "-map", "[v]", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", out])
+        parts = [f"[0:v]{base}[c0]"]
+    else:
+        seg = dur / len(bgs)
+        for k, b in enumerate(bgs):
+            inputs += ["-stream_loop", "-1", "-i", b]
+            parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS[c{k}]")
+    nv = max(1, len(bgs))
+    joined = "".join(f"[c{k}]" for k in range(nv))
+    fc = ";".join(parts) + (f";{joined}concat=n={nv}:v=1:a=0[cv]" if nv > 1 else ";[c0]null[cv]") + f";[cv]{look}[v];[{nv}:a]apad=pad_dur=0.35[a]"
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-i", audio, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", out])
     return out, dur, engine
 
 
@@ -183,6 +211,7 @@ def render(job):
     for rate in ["+12%", "+28%"]:
         random.seed(str(job.get("id", title)))  # 같은 대본이면 시험·실제 제작 화면이 같도록
         _used.clear()
+        _used.update(_blocked)
         _credits.clear()
         parts, total, engines = [], 0.0, set()
         for i, sc in enumerate(script["scenes"]):
@@ -193,6 +222,9 @@ def render(job):
         if total <= 58.5:
             break
         print(f"길이 {total:.1f}초 → 더 빠르게 다시 낭독")
+    new_ids = [x for x in _used if x not in _blocked]
+    _blocked.update(new_ids)
+    _run_new.extend(new_ids)
     with open("list.txt", "w") as f:
         f.write("\n".join(f"file '{p}'" for p in parts))
     final = f"short_{job['id']}.mp4"
@@ -245,6 +277,9 @@ def main():
         except Exception as e:  # noqa: BLE001
             failed += 1
             report(job["id"], {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}", "runUrl": run_url})
+    if os.environ.get("DRY_RUN", "").strip() not in ("1", "yes", "true"):
+        save_history()
+        print(f"배경 기록 저장: 새 영상 {len(_run_new)}개, 누적 {min(800, len(_history) + len(_run_new))}개")
     if failed:
         sys.exit(f"{failed}건 실패")
 
