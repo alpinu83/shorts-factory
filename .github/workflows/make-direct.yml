@@ -34,6 +34,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-cjk > /dev/null
           pip install -q edge-tts gTTS
+      - name: Restore clip history (이미 쓴 배경 기록)
+        uses: actions/cache/restore@v4
+        with:
+          path: clip_history.json
+          key: clip-history-${{ github.run_id }}
+          restore-keys: clip-history-
       - name: Render and upload (private)
         env:
           HUB_URL: http://127.0.0.1:9
@@ -45,6 +51,12 @@ jobs:
           SHORTS_HOOK_TOKEN: ""
           DRY_RUN: ${{ inputs.dry_run }}
         run: python3 scripts/make_short.py "${{ inputs.jobs_file }}"
+      - name: Save clip history
+        if: ${{ always() && hashFiles('clip_history.json') != '' && inputs.dry_run != 'yes' }}
+        uses: actions/cache/save@v4
+        with:
+          path: clip_history.json
+          key: clip-history-${{ github.run_id }}
       - name: Keep preview frames
         if: always()
         run: |
