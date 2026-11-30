@@ -275,7 +275,7 @@ def write_ass_wide(path, heading, text, dur, card=None, view=False):
         body = big + (f"{newline}{{\\fs52}}{small}" if small else "")
         extra += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},Card,,0,0,0,,{{\\pos(960,460)}}{body}\n"
     if view:
-        extra += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},ViewTag,,0,0,0,,{{\\pos(960,760)}}{VIEW_LABEL}\n"
+        extra += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},ViewTag,,0,0,0,,{{\\pos(960,680)}}{VIEW_LABEL}\n"
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {WW}
