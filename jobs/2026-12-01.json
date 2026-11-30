@@ -274,33 +274,32 @@
       "둘째, 더 늘린다면서요?",
       "얼마나 늘릴지는\n아직 정하지 않았습니다."
      ],
-     "keywords": "coins, money",
+     "keywords": "calculator, stock market",
      "card": {
       "big": "증액 규모?",
       "small": "아직 미정"
      }
     },
     {
-     "text": "셋째, 효과는요? 대통령도 웬만한 규모로는 실질적 결과가 의문이라고 했습니다.",
+     "text": "셋째, 효과는요? 대통령도 실질적 결과가 의문이라고 했습니다.",
      "subs": [
       "셋째, 효과는요?",
-      "대통령도 웬만한 규모로는",
-      "실질적 결과가\n의문이라고 했습니다."
+      "대통령도 실질적 결과가\n의문이라고 했습니다."
      ],
-     "keywords": "wall clock, clock",
+     "keywords": "hourglass, calendar",
      "card": {
       "big": "효과 의문",
       "small": "대통령 발언"
      }
     },
     {
-     "text": "효과는 의문인데 은행에 책임부터 묻는 방식, 결국 부담은 누가 질까요?",
+     "text": "효과는 의문인데 은행에 책임부터 묻는 방식, 부담은 누가 질까요?",
      "subs": [
       "효과는 의문인데",
       "은행에 책임부터\n묻는 방식,",
-      "결국 부담은\n누가 질까요?"
+      "부담은 누가 질까요?"
      ],
-     "keywords": "seoul skyline, han river",
+     "keywords": "seoul aerial, seoul city hall",
      "view": true
     }
    ],
