@@ -1,0 +1,401 @@
+[
+ {
+  "id": "d1-01-judges",
+  "script": {
+   "format": "numbers",
+   "title": "판사 110명 중 91명, 탄핵에 답했다",
+   "title_lines": [
+    "판사 110명 중 91명,",
+    "탄핵에 답했다"
+   ],
+   "scenes": [
+    {
+     "text": "전국 판사 대표 110명 중 91명이 답했습니다.",
+     "subs": [
+      "전국 판사 대표\n110명 중 91명이",
+      "답했습니다."
+     ],
+     "keywords": "courthouse, court building",
+     "card": {
+      "big": "91/110",
+      "small": "판사 대표 표결"
+     }
+    },
+    {
+     "text": "재판 독립을 흔드는 부당한 탄핵 등 정치적 시도를 반대한다.",
+     "subs": [
+      "재판 독립을 흔드는\n부당한 탄핵 등",
+      "정치적 시도를\n반대한다."
+     ],
+     "keywords": "gavel, courtroom",
+     "card": {
+      "big": "83% 반대"
+     }
+    },
+    {
+     "text": "민주당이 대법원장 탄핵을 당론으로 정한 지 열흘 만입니다.",
+     "subs": [
+      "민주당이 대법원장 탄핵을\n당론으로 정한 지",
+      "열흘 만입니다."
+     ],
+     "keywords": "seoul night, seoul skyline"
+    },
+    {
+     "text": "사법부 자성을 앞세운 안은 27명 지지에 그쳤습니다.",
+     "subs": [
+      "사법부 자성을\n앞세운 안은",
+      "27명 지지에\n그쳤습니다."
+     ],
+     "keywords": "wall clock, clock",
+     "card": {
+      "big": "27명",
+      "small": "자성안 지지"
+     }
+    },
+    {
+     "text": "어느 편에 서겠냐고 묻던 여당에게, 판사들이 내놓은 답은?",
+     "subs": [
+      "어느 편에 서겠냐고\n묻던 여당에게,",
+      "판사들이 내놓은\n답은?"
+     ],
+     "keywords": "han river, seoul skyline",
+     "view": true
+    }
+   ],
+   "sources": [
+    "https://www.newsis.com/view/NISX20261130_0003889581",
+    "https://www.joongang.co.kr/article/25483308",
+    "https://www.fnnews.com/news/202611291600153478"
+   ],
+   "hashtags": [
+    "#정치",
+    "#법관대표회의",
+    "#사법부독립",
+    "#조희대",
+    "#민주당"
+   ]
+  }
+ },
+ {
+  "id": "d1-02-seo",
+  "script": {
+   "format": "quotes",
+   "title": "\"판사는 정치 말라\" 그날, 여당은?",
+   "title_lines": [
+    "\"판사는 정치 말라\"",
+    "그날, 여당은?"
+   ],
+   "scenes": [
+    {
+     "text": "판사들에게 정치하지 말라던 그날, 여당은 무엇을 했을까요?",
+     "subs": [
+      "판사들에게\n정치하지 말라던 그날,",
+      "여당은 무엇을\n했을까요?"
+     ],
+     "keywords": "courthouse, columns",
+     "card": {
+      "big": "같은 날"
+     }
+    },
+    {
+     "text": "서영교 법사위원장은 법관대표회의에 정치 행위를 중단하라고 했습니다.",
+     "subs": [
+      "서영교 법사위원장은\n법관대표회의에",
+      "정치 행위를\n중단하라고 했습니다."
+     ],
+     "keywords": "gavel, courtroom",
+     "card": {
+      "big": "정치 중단?",
+      "small": "서영교 법사위원장"
+     }
+    },
+    {
+     "text": "같은 날 범여권 5당은 대법원장 탄핵 공동추진단 첫 회의를 열었습니다.",
+     "subs": [
+      "같은 날 범여권 5당은",
+      "대법원장 탄핵\n공동추진단",
+      "첫 회의를 열었습니다."
+     ],
+     "keywords": "seoul night, seoul traffic",
+     "card": {
+      "big": "범여 5당",
+      "small": "탄핵 공동추진단"
+     }
+    },
+    {
+     "text": "판사의 의견 표명은 정치이고, 정당의 탄핵 공조는 정치가 아닐까요?",
+     "subs": [
+      "판사의 의견 표명은\n정치이고,",
+      "정당의 탄핵 공조는\n정치가 아닐까요?"
+     ],
+     "keywords": "crossroads, street",
+     "view": true
+    },
+    {
+     "text": "누가 정치를 하는 걸까요? 다시 묻겠습니다.",
+     "subs": [
+      "누가 정치를\n하는 걸까요?",
+      "다시 묻겠습니다."
+     ],
+     "keywords": "seoul skyline, han river"
+    }
+   ],
+   "sources": [
+    "https://www.koreadaily.com/article/20261129234215976",
+    "https://www.newsis.com/view/NISX20261130_0003888572",
+    "https://www.newsis.com/view/NISX20261130_0003889581"
+   ],
+   "hashtags": [
+    "#정치",
+    "#서영교",
+    "#법관대표회의",
+    "#탄핵",
+    "#민주당"
+   ]
+  }
+ },
+ {
+  "id": "d1-03-choi",
+  "script": {
+   "format": "issue",
+   "title": "\"민주당에 민주·공정 결여\" 누구 말?",
+   "title_lines": [
+    "\"민주당에 민주·공정 결여\"",
+    "누구 말일까요?"
+   ],
+   "scenes": [
+    {
+     "text": "민주당에 민주와 공정이 결여됐다. 누가 한 말일까요?",
+     "subs": [
+      "민주당에 민주와 공정이\n결여됐다.",
+      "누가 한 말일까요?"
+     ],
+     "keywords": "seoul night, seoul traffic",
+     "card": {
+      "big": "누구 말?"
+     }
+    },
+    {
+     "text": "다름 아닌 민주당 최민희 최고위원입니다.",
+     "subs": [
+      "다름 아닌 민주당\n최민희 최고위원입니다."
+     ],
+     "keywords": "seoul skyline, seoul",
+     "card": {
+      "big": "여당 최고위원",
+      "small": "최민희"
+     }
+    },
+    {
+     "text": "당원권 2년 정지 징계에 정치적 사형 선고라며, 재심이 안 되면 법적 대응하겠다고 했습니다.",
+     "subs": [
+      "당원권 2년 정지 징계에\n정치적 사형 선고라며,",
+      "재심이 안 되면\n법적 대응하겠다고",
+      "했습니다."
+     ],
+     "keywords": "gavel, courtroom",
+     "card": {
+      "big": "정지 2년",
+      "small": "재심·법적 대응 예고"
+     }
+    },
+    {
+     "text": "지도부가 법정 다툼까지 예고한 사이, 예산안 처리 시한은 바로 내일입니다.",
+     "subs": [
+      "지도부가 법정 다툼까지\n예고한 사이,",
+      "예산안 처리 시한은\n바로 내일입니다."
+     ],
+     "keywords": "wall clock, clock",
+     "card": {
+      "big": "예산 D-1"
+     },
+     "view": true
+    },
+    {
+     "text": "민주와 공정, 누가 먼저 지켜야 할까요?",
+     "subs": [
+      "민주와 공정,",
+      "누가 먼저\n지켜야 할까요?"
+     ],
+     "keywords": "seoul skyline, han river"
+    }
+   ],
+   "sources": [
+    "https://news.sbs.co.kr/news/endPage.do?news_id=N1008869707",
+    "https://www.hani.co.kr/arti/politics/assembly/1289629.html",
+    "https://www.newsian.co.kr/news/articleView.html?idxno=102223"
+   ],
+   "hashtags": [
+    "#정치",
+    "#민주당",
+    "#최민희",
+    "#내홍",
+    "#예산안"
+   ]
+  }
+ },
+ {
+  "id": "d1-04-fund",
+  "script": {
+   "format": "qa",
+   "title": "증안펀드, 은행 돈으로 주가 받치기?",
+   "title_lines": [
+    "증안펀드,",
+    "은행 돈으로 주가 받치기?"
+   ],
+   "scenes": [
+    {
+     "text": "은행 돈으로 주가를 받친다? 증안펀드, 세 가지만 묻겠습니다.",
+     "subs": [
+      "은행 돈으로\n주가를 받친다?",
+      "증안펀드,\n세 가지만 묻겠습니다."
+     ],
+     "keywords": "coins, money",
+     "card": {
+      "big": "3문 3답"
+     }
+    },
+    {
+     "text": "첫째, 뭔가요? 금융사 출자금으로 급락장 주식을 사는 펀드, 10조 7600억원이 30일부터 납입되기 시작했습니다.",
+     "subs": [
+      "첫째, 뭔가요?",
+      "금융사 출자금으로\n급락장 주식을 사는",
+      "펀드,\n10조 7600억원이",
+      "30일부터\n납입되기 시작했습니다."
+     ],
+     "keywords": "seoul night, seoul traffic",
+     "card": {
+      "big": "10.76조"
+     }
+    },
+    {
+     "text": "둘째, 더 늘린다면서요? 규모를 키우기로 했지만, 얼마나 늘릴지는 정하지 않았습니다.",
+     "subs": [
+      "둘째, 더 늘린다면서요?",
+      "규모를 키우기로 했지만,",
+      "얼마나 늘릴지는\n정하지 않았습니다."
+     ],
+     "keywords": "coins, money",
+     "card": {
+      "big": "증액 규모?",
+      "small": "아직 미정"
+     }
+    },
+    {
+     "text": "셋째, 효과는요? 대통령도 웬만한 규모로는 실질적 결과가 의문이라고 했습니다.",
+     "subs": [
+      "셋째, 효과는요?",
+      "대통령도 웬만한 규모로는",
+      "실질적 결과가\n의문이라고 했습니다."
+     ],
+     "keywords": "wall clock, clock",
+     "card": {
+      "big": "효과 의문",
+      "small": "대통령 발언"
+     }
+    },
+    {
+     "text": "효과는 의문인데 은행에 책임부터 묻는 방식, 결국 부담은 누가 질까요?",
+     "subs": [
+      "효과는 의문인데",
+      "은행에 책임부터\n묻는 방식,",
+      "결국 부담은\n누가 질까요?"
+     ],
+     "keywords": "seoul skyline, han river",
+     "view": true
+    }
+   ],
+   "sources": [
+    "https://www.korea.kr/news/policyNewsView.do?newsId=148976794",
+    "https://news.bizwatch.co.kr/article/market/2026/11/30/0015",
+    "https://www.khan.co.kr/article/202611300802011"
+   ],
+   "hashtags": [
+    "#정치",
+    "#증안펀드",
+    "#주식",
+    "#경제",
+    "#금융위"
+   ]
+  }
+ },
+ {
+  "id": "d1-05-budget",
+  "script": {
+   "format": "numbers",
+   "title": "빚내서 저축? 미래대응기금 104조",
+   "title_lines": [
+    "빚내서 저축?",
+    "미래대응기금 104조"
+   ],
+   "scenes": [
+    {
+     "text": "빚내서 저축하는 사람이 어디 있나. 국민의힘 원내대표의 말입니다.",
+     "subs": [
+      "빚내서 저축하는 사람이\n어디 있나.",
+      "국민의힘\n원내대표의 말입니다."
+     ],
+     "keywords": "coins, money",
+     "card": {
+      "big": "빚내서 저축?"
+     }
+    },
+    {
+     "text": "162조 3천억원 미래대응기금 중 104조 4천억원은 사업에 쓰지 않고 쌓아둡니다.",
+     "subs": [
+      "162조 3천억원\n미래대응기금 중",
+      "104조 4천억원은\n사업에 쓰지 않고",
+      "쌓아둡니다."
+     ],
+     "keywords": "seoul night, seoul skyline",
+     "card": {
+      "big": "104조 적립"
+     }
+    },
+    {
+     "text": "국민의힘은 적자국채가 100조원에 달하는데 기금으로 쌓아두는 건 상식에 어긋난다고 지적합니다.",
+     "subs": [
+      "국민의힘은 적자국채가\n100조원에 달하는데",
+      "기금으로 쌓아두는 건\n상식에 어긋난다고",
+      "지적합니다."
+     ],
+     "keywords": "wall clock, clock",
+     "card": {
+      "big": "적자국채",
+      "small": "100조원(국민의힘)"
+     }
+    },
+    {
+     "text": "민주당은 104조원이 사라지는 돈이 아니라 국가 금융자산이라고 반박합니다.",
+     "subs": [
+      "민주당은 104조원이\n사라지는 돈이 아니라",
+      "국가 금융자산이라고\n반박합니다."
+     ],
+     "keywords": "seoul traffic, seoul"
+    },
+    {
+     "text": "처리 시한은 내일. 빚을 내면서 쌓아두는 게 맞는지, 따져볼 때 아닐까요?",
+     "subs": [
+      "처리 시한은 내일.",
+      "빚을 내면서\n쌓아두는 게 맞는지,",
+      "따져볼 때 아닐까요?"
+     ],
+     "keywords": "han river, seoul skyline",
+     "view": true
+    }
+   ],
+   "sources": [
+    "https://www.newdaily.co.kr/site/data/html/2026/11/30/2026113050088.html",
+    "https://www.etoday.co.kr/news/view/2654323",
+    "https://www.newsian.co.kr/news/articleView.html?idxno=102223"
+   ],
+   "hashtags": [
+    "#정치",
+    "#예산안",
+    "#미래대응기금",
+    "#나랏빚",
+    "#국민의힘"
+   ]
+  }
+ }
+]
