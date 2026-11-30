@@ -46,6 +46,8 @@ def tts(text, out, rate):
 
 
 _bg_cache = {}
+# 뉴스와 안 맞는 배경(그린스크린·동물·만화 등)은 거름
+BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract"]
 _used = set()
 _credits = []
 
@@ -70,7 +72,7 @@ def pixabay_video(keywords, min_dur):
             except Exception as e:  # noqa: BLE001
                 print(f"pixabay 검색 실패({q}): {type(e).__name__}")
                 _bg_cache[q] = []
-        hits = [h for h in _bg_cache[q] if h["id"] not in _used]
+        hits = [h for h in _bg_cache[q] if h["id"] not in _used and not any(b in str(h.get("tags", "")).lower() for b in BAD_TAGS)]
         hits.sort(key=lambda h: (h.get("duration", 0) < min_dur, -h.get("views", 0)))
         if hits:
             h = random.choice(hits[:4])
