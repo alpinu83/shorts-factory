@@ -62,7 +62,7 @@ def save_history():
 
 _run_new = []
 # 뉴스와 안 맞는 배경(그린스크린·동물·만화 등)은 거름
-BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves"]
+BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves", "cards", "poker", "casino", "gambling", "dice"]
 _used = set()
 _credits = []
 
