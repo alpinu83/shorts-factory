@@ -46,7 +46,7 @@
       "사법부 자성을\n앞세운 안은",
       "27명 지지에\n그쳤습니다."
      ],
-     "keywords": "wall clock, clock",
+     "keywords": "korean flag, seoul city hall",
      "card": {
       "big": "27명",
       "small": "자성안 지지"
@@ -58,7 +58,7 @@
       "어느 편에 서겠냐고\n묻던 여당에게,",
       "판사들이 내놓은\n답은?"
      ],
-     "keywords": "han river, seoul skyline",
+     "keywords": "gwanghwamun, seoul city hall",
      "view": true
     }
    ],
@@ -103,7 +103,7 @@
       "서영교 법사위원장은\n법관대표회의에",
       "정치 행위를\n중단하라고 했습니다."
      ],
-     "keywords": "gavel, courtroom",
+     "keywords": "courthouse, columns",
      "card": {
       "big": "정치 중단?",
       "small": "서영교 법사위원장"
@@ -137,7 +137,7 @@
       "누가 정치를\n하는 걸까요?",
       "다시 묻겠습니다."
      ],
-     "keywords": "seoul skyline, han river"
+     "keywords": "korean flag, gwanghwamun"
     }
    ],
    "sources": [
@@ -170,7 +170,7 @@
       "민주당에 민주와 공정이\n결여됐다.",
       "누가 한 말일까요?"
      ],
-     "keywords": "seoul night, seoul traffic",
+     "keywords": "seoul subway, seoul station",
      "card": {
       "big": "누구 말?"
      }
@@ -180,7 +180,7 @@
      "subs": [
       "다름 아닌 민주당\n최민희 최고위원입니다."
      ],
-     "keywords": "seoul skyline, seoul",
+     "keywords": "gwanghwamun, seoul city hall",
      "card": {
       "big": "여당 최고위원",
       "small": "최민희"
@@ -205,7 +205,7 @@
       "지도부가 법정 다툼까지\n예고한 사이,",
       "예산안 처리 시한은\n바로 내일입니다."
      ],
-     "keywords": "wall clock, clock",
+     "keywords": "calendar, hourglass",
      "card": {
       "big": "예산 D-1"
      },
@@ -217,7 +217,7 @@
       "민주와 공정,",
       "누가 먼저\n지켜야 할까요?"
      ],
-     "keywords": "seoul skyline, han river"
+     "keywords": "namsan tower, seoul tower"
     }
    ],
    "sources": [
@@ -256,12 +256,12 @@
      }
     },
     {
-     "text": "첫째, 뭔가요? 금융사 출자금으로 급락장 주식을 사는 펀드, 10조 7600억원이 30일부터 납입되기 시작했습니다.",
+     "text": "첫째, 뭔가요? 금융사 돈으로 급락장 주식을 사는 펀드, 약 10조 8천억원 납입이 시작됐습니다.",
      "subs": [
       "첫째, 뭔가요?",
-      "금융사 출자금으로\n급락장 주식을 사는",
-      "펀드,\n10조 7600억원이",
-      "30일부터\n납입되기 시작했습니다."
+      "금융사 돈으로\n급락장 주식을 사는",
+      "펀드,\n약 10조 8천억원",
+      "납입이 시작됐습니다."
      ],
      "keywords": "seoul night, seoul traffic",
      "card": {
@@ -269,11 +269,10 @@
      }
     },
     {
-     "text": "둘째, 더 늘린다면서요? 규모를 키우기로 했지만, 얼마나 늘릴지는 정하지 않았습니다.",
+     "text": "둘째, 더 늘린다면서요? 얼마나 늘릴지는 아직 정하지 않았습니다.",
      "subs": [
       "둘째, 더 늘린다면서요?",
-      "규모를 키우기로 했지만,",
-      "얼마나 늘릴지는\n정하지 않았습니다."
+      "얼마나 늘릴지는\n아직 정하지 않았습니다."
      ],
      "keywords": "coins, money",
      "card": {
@@ -335,28 +334,28 @@
       "빚내서 저축하는 사람이\n어디 있나.",
       "국민의힘\n원내대표의 말입니다."
      ],
-     "keywords": "coins, money",
+     "keywords": "piggy bank, savings",
      "card": {
       "big": "빚내서 저축?"
      }
     },
     {
-     "text": "162조 3천억원 미래대응기금 중 104조 4천억원은 사업에 쓰지 않고 쌓아둡니다.",
+     "text": "162조 미래대응기금 중 104조 4천억원은 사업에 쓰지 않고 쌓아둡니다.",
      "subs": [
-      "162조 3천억원\n미래대응기금 중",
+      "162조 미래대응기금 중",
       "104조 4천억원은\n사업에 쓰지 않고",
       "쌓아둡니다."
      ],
-     "keywords": "seoul night, seoul skyline",
+     "keywords": "seoul night, seoul aerial",
      "card": {
       "big": "104조 적립"
      }
     },
     {
-     "text": "국민의힘은 적자국채가 100조원에 달하는데 기금으로 쌓아두는 건 상식에 어긋난다고 지적합니다.",
+     "text": "국민의힘은 적자국채 100조원을 내면서 쌓아두는 건 상식에 어긋난다고 지적합니다.",
      "subs": [
-      "국민의힘은 적자국채가\n100조원에 달하는데",
-      "기금으로 쌓아두는 건\n상식에 어긋난다고",
+      "국민의힘은 적자국채\n100조원을 내면서",
+      "쌓아두는 건\n상식에 어긋난다고",
       "지적합니다."
      ],
      "keywords": "wall clock, clock",
@@ -380,7 +379,7 @@
       "빚을 내면서\n쌓아두는 게 맞는지,",
       "따져볼 때 아닐까요?"
      ],
-     "keywords": "han river, seoul skyline",
+     "keywords": "gwanghwamun, korean flag",
      "view": true
     }
    ],
