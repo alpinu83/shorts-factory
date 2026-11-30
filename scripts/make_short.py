@@ -62,7 +62,7 @@ def save_history():
 
 _run_new = []
 # 뉴스와 안 맞는 배경(그린스크린·동물·만화 등)은 거름
-BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract"]
+BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves"]
 _used = set()
 _credits = []
 
@@ -88,10 +88,16 @@ def pixabay_video(keywords, min_dur):
                 print(f"pixabay 검색 실패({q}): {type(e).__name__}")
                 _bg_cache[q] = []
         hits = [h for h in _bg_cache[q] if h["id"] not in _used and not any(b in str(h.get("tags", "")).lower() for b in BAD_TAGS)]
+        # 태그에 검색어가 실제로 들어 있는 영상 우선 (예: seoul 검색이면 seoul 태그)
+        words = [w for w in q.lower().split() if len(w) > 2]
+        tagged = [h for h in hits if all(w in str(h.get("tags", "")).lower() for w in words)]
+        if words and not tagged:
+            continue
+        hits = tagged or hits
         long_enough = [h for h in hits if h.get("duration", 0) >= min_dur] or hits
         long_enough.sort(key=lambda h: -h.get("views", 0))
         if long_enough:
-            h = random.choice(long_enough[:12])
+            h = random.choice(long_enough[:10])
             _used.add(h["id"])
             v = h["videos"].get("medium") or h["videos"].get("small") or h["videos"].get("large")
             path = f"bg_{h['id']}.mp4"
