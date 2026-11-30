@@ -1,0 +1,79 @@
+[
+ {
+  "id": "d1-01-judges",
+  "script": {
+   "format": "numbers",
+   "title": "판사 110명 중 91명, 탄핵에 답했다",
+   "title_lines": [
+    "판사 110명 중 91명,",
+    "탄핵에 답했다"
+   ],
+   "scenes": [
+    {
+     "text": "전국 판사 대표 110명 중 91명이 답했습니다.",
+     "subs": [
+      "전국 판사 대표\n110명 중 91명이",
+      "답했습니다."
+     ],
+     "keywords": "courthouse, court building",
+     "card": {
+      "big": "91/110",
+      "small": "판사 대표 표결"
+     }
+    },
+    {
+     "text": "재판 독립을 흔드는 부당한 탄핵 등 정치적 시도를 반대한다.",
+     "subs": [
+      "재판 독립을 흔드는\n부당한 탄핵 등",
+      "정치적 시도를\n반대한다."
+     ],
+     "keywords": "gavel, courtroom",
+     "card": {
+      "big": "83% 반대"
+     }
+    },
+    {
+     "text": "민주당이 대법원장 탄핵을 당론으로 정한 지 열흘 만입니다.",
+     "subs": [
+      "민주당이 대법원장 탄핵을\n당론으로 정한 지",
+      "열흘 만입니다."
+     ],
+     "keywords": "seoul night, seoul skyline"
+    },
+    {
+     "text": "사법부 자성을 앞세운 안은 27명 지지에 그쳤습니다.",
+     "subs": [
+      "사법부 자성을\n앞세운 안은",
+      "27명 지지에\n그쳤습니다."
+     ],
+     "keywords": "korean flag, seoul city hall",
+     "card": {
+      "big": "27명",
+      "small": "자성안 지지"
+     }
+    },
+    {
+     "text": "어느 편에 서겠냐고 묻던 여당에게, 판사들이 내놓은 답은?",
+     "subs": [
+      "어느 편에 서겠냐고\n묻던 여당에게,",
+      "판사들이 내놓은\n답은?"
+     ],
+     "keywords": "gwanghwamun, seoul city hall",
+     "view": true
+    }
+   ],
+   "sources": [
+    "https://www.newsis.com/view/NISX20261130_0003889581",
+    "https://www.joongang.co.kr/article/25483308",
+    "https://www.fnnews.com/news/202611291600153478"
+   ],
+   "hashtags": [
+    "#정치",
+    "#법관대표회의",
+    "#사법부독립",
+    "#조희대",
+    "#민주당"
+   ]
+  }
+ }
+]
