@@ -179,6 +179,7 @@ def render(job):
     script = job["script"]
     title = script["title"]
     for rate in ["+12%", "+28%"]:
+        random.seed(str(job.get("id", title)))  # 같은 대본이면 시험·실제 제작 화면이 같도록
         _used.clear()
         _credits.clear()
         parts, total, engines = [], 0.0, set()
