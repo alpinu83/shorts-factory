@@ -23,3 +23,10 @@ jobs:
           YT_API_KEY: ${{ secrets.YT_API_KEY }}
           BATCH: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}
         run: python3 scripts/collect_news.py
+      - name: Send channel stats (수익화 목표 진행률)
+        if: always()
+        env:
+          HUB_URL: https://ai-ceo-hub.onrender.com
+          SHORTS_HOOK_TOKEN: ${{ secrets.SHORTS_HOOK_TOKEN }}
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
+        run: python3 scripts/channel_stats.py

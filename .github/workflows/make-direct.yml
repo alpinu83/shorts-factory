@@ -26,7 +26,7 @@ concurrency:
 jobs:
   make:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - name: Install ffmpeg, Korean font, TTS
@@ -61,7 +61,7 @@ jobs:
         if: always()
         run: |
           mkdir -p previews
-          for f in short_*.mp4; do [ -f "$f" ] || continue; ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=540:-1 "previews/${f%.mp4}.jpg" || true; ffmpeg -y -loglevel error -i "$f" -vf "fps=1/4,scale=216:-1,tile=5x3:padding=4" -frames:v 1 "previews/${f%.mp4}_sheet.jpg" || true; done
+          for f in short_*.mp4 weekly_*.mp4; do [ -f "$f" ] || continue; ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=540:-1 "previews/${f%.mp4}.jpg" || true; ffmpeg -y -loglevel error -i "$f" -vf "fps=1/4,scale=216:-1,tile=5x3:padding=4" -frames:v 1 "previews/${f%.mp4}_sheet.jpg" || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -16,7 +16,7 @@ concurrency:
 jobs:
   make:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 100
     env:
       HUB_URL: https://ai-ceo-hub.onrender.com
       SHORTS_HOOK_TOKEN: ${{ secrets.SHORTS_HOOK_TOKEN }}
