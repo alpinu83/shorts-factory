@@ -11,6 +11,10 @@ on:
         description: "음성 (ko-KR-InJoonNeural 남성 / ko-KR-SunHiNeural 여성 / ko-KR-HyunsuMultilingualNeural 남성2)"
         required: false
         default: "ko-KR-InJoonNeural"
+      dry_run:
+        description: "시험 모드 (yes면 업로드 안 하고 장면 모음 미리보기만)"
+        required: false
+        default: "no"
 
 permissions:
   contents: read
@@ -39,12 +43,13 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           SHORTS_HOOK_TOKEN: ""
+          DRY_RUN: ${{ inputs.dry_run }}
         run: python3 scripts/make_short.py "${{ inputs.jobs_file }}"
       - name: Keep preview frames
         if: always()
         run: |
           mkdir -p previews
-          for f in short_*.mp4; do [ -f "$f" ] && ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=540:-1 "previews/${f%.mp4}.jpg" || true; done
+          for f in short_*.mp4; do [ -f "$f" ] || continue; ffmpeg -y -loglevel error -ss 3 -i "$f" -frames:v 1 -vf scale=540:-1 "previews/${f%.mp4}.jpg" || true; ffmpeg -y -loglevel error -i "$f" -vf "fps=1/4,scale=216:-1,tile=5x3:padding=4" -frames:v 1 "previews/${f%.mp4}_sheet.jpg" || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
