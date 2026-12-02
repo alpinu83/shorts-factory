@@ -1,6 +1,6 @@
 """CEO Hub에서 가져온 대본으로 세로 쇼츠를 만들고 구국열사 채널에 비공개 업로드한 뒤 결과를 보고.
 
-장면마다: AI 음성(edge-tts, 실패 시 gTTS) → Pixabay 배경 영상(가운데 잘라 9:16) → 큰 자막 → 장면 영상
+장면마다: AI 음성(edge-tts, 실패 시 gTTS) → 배경(Pixabay 영상 + 위키미디어 사진) → 큰 자막·도표 → 장면 영상
 장면을 이어 붙여 업로드. 비밀값은 환경변수로만 받고 출력하지 않음.
 """
 import json
@@ -14,6 +14,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
 from youtube_upload import upload  # noqa: E402
+from visuals import commons_photo, still_clip, visual_events, viz_style  # noqa: E402
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) CEO-Shorts/1.0 (+https://alpinu83.github.io/shorts-factory/)"
 HUB = os.environ.get("HUB_URL", "https://ai-ceo-hub.onrender.com").rstrip("/")
@@ -75,6 +76,23 @@ _run_new = []
 BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves", "cards", "poker", "casino", "gambling", "dice"]
 _used = set()
 _credits = []
+_wc_credits = []  # 위키미디어 사진 출처 (설명란에 파일·작가·이용 조건·주소 표시)
+# 한국 장소 검색어면 위키미디어 사진도 섞음 (Pixabay에 한국 장소 영상이 적음)
+PLACE_RE = re.compile(r"seoul|korea|gwanghwamun|namsan|han river|yeouido|cheong ?wa ?dae|blue house|yongsan|national assembly", re.I)
+
+
+def commons_clip(query, seg, tag):
+    got = commons_photo(query, _used, UA)
+    if not got:
+        return None
+    img, info = got
+    try:
+        out = still_clip(img, info, seg, f"ph_{tag}.mp4", W, H, run)
+    except Exception as e:  # noqa: BLE001
+        print(f"사진 장면 실패({info['title'][:40]}): {str(e)[:160]}")
+        return None
+    _wc_credits.append(info)
+    return out
 
 
 def pixabay_video(keywords, min_dur, exclude=None):
@@ -147,7 +165,7 @@ def ass_escape(s):
     return s.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
-def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None, fmt=None, view=False):
+def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None, fmt=None, view=False, visual=None):
     style = FORMAT_STYLE.get(fmt or "issue", FORMAT_STYLE["issue"])
     brand = "구국열사" + (f" · {style['name']}" if fmt else "")
     if subs:
@@ -168,13 +186,17 @@ def write_ass(path, title, text, dur, subs=None, card=None, title_lines=None, fm
     tl = title_lines if title_lines else wrap(title, 15)[:2]
     title_lines = newline.join(ass_escape(x) for x in tl[:2])
     card_event = ""
+    viz = visual_events(visual, dur, style["accent"], ass_time, W) if visual else []
+    if viz:
+        card = None  # 도표가 화면 가운데를 쓰므로 카드는 생략
+        card_event = "\n".join(viz) + "\n"
     if card and card.get("big"):
         big = ass_escape(str(card["big"]))
         small = ass_escape(str(card.get("small", "")))
         body = big + (f"{newline}{{\\fs58}}{small}" if small else "")
         card_event = f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},Card,,0,0,0,,{{\\pos(540,820)}}{body}\n"
     if view:
-        card_event += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},ViewTag,,0,0,0,,{{\\pos(540,1150)}}{VIEW_LABEL}\n"
+        card_event += f"Dialogue: 0,{ass_time(0)},{ass_time(dur)},ViewTag,,0,0,0,,{{\\pos(540,{390 if viz else 1150})}}{VIEW_LABEL}\n"
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -188,6 +210,7 @@ Style: Title,{FONT},62,&H00FFFFFF,&H00FFFFFF,&H00000000,{style['title_bg']},-1,0
 Style: Brand,{FONT},44,{style['accent']},{style['accent']},&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,8,60,60,90,1
 Style: Card,{FONT},118,{style['accent']},{style['accent']},&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,26,0,5,60,60,0,1
 Style: ViewTag,{FONT},52,&H00000000,&H00000000,{style['accent']},{style['accent']},-1,0,0,0,100,100,0,0,3,14,0,5,60,60,0,1
+{viz_style(FONT)}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -203,14 +226,34 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     engine = tts(scene["text"], audio, rate)
     dur = duration(audio) + 0.35
     ass = f"s{i}.ass"
-    write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines, fmt=fmt, view=bool(scene.get("view")))
+    visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else None
+    write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines, fmt=fmt, view=bool(scene.get("view")), visual=visual)
     kw = scene.get("keywords") or "city"
     out = f"scene{i}.mp4"
     base = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30"
     look = f"eq=brightness=-0.12:saturation=0.85,subtitles={ass}"
-    # 4.5초 넘는 장면은 배경 2개로 나눠 화면이 자주 바뀌게
-    n = 2 if dur > 4.5 else 1
-    bgs = [b for b in (pixabay_video(kw, dur / n + 0.5) for _ in range(n)) if b]
+    if visual:  # 도표 장면: 배경을 흐리고 어둡게 해서 도표가 잘 보이게
+        look = f"boxblur=16:2,eq=brightness=-0.30:saturation=0.6,subtitles={ass}"
+    # 4.5초 넘는 장면은 배경 2개로 나눠 화면이 자주 바뀌게 (도표 장면은 1개)
+    n = 2 if dur > 4.5 and not visual else 1
+    seg = dur / n + 0.5
+    # 배경 출처 섞기: photo(위키미디어 검색어)가 있으면 첫 칸을 사진으로, 한국 장소 검색어면 둘째 칸을 사진으로
+    photo_q = str(scene.get("photo") or "").strip()
+    place = next((k.strip() for k in kw.split(",") if PLACE_RE.search(k)), "")
+    plan = ["pixabay"] * n
+    if photo_q and not visual:
+        plan[0] = "photo"
+    elif place and n == 2:
+        plan[1] = "photo"
+    bgs = []
+    for k, src in enumerate(plan):
+        b = commons_clip(photo_q or place, seg, f"{i}_{k}") if src == "photo" else None
+        if not b:
+            b = pixabay_video(kw, seg)
+        if not b and (photo_q or place):
+            b = commons_clip(photo_q or place, seg, f"{i}_{k}")
+        if b:
+            bgs.append(b)
     inputs, parts = [], []
     if not bgs:
         inputs = ["-f", "lavfi", "-i", f"color=c=0x1a1a2e:s={W}x{H}:r=30"]
@@ -235,6 +278,7 @@ def render(job):
         _used.clear()
         _used.update(_blocked)
         _credits.clear()
+        _wc_credits.clear()
         parts, total, engines = [], 0.0, set()
         for i, sc in enumerate(script["scenes"]):
             p, d, eng = make_scene(i, sc, title, rate, script.get("title_lines"), script.get("format"))
@@ -390,17 +434,31 @@ def describe_weekly(job, chapters):
 {tags}""".replace("\n\n\n", "\n\n")
 
 
+def media_credits():
+    lines = []
+    if _credits or not _wc_credits:
+        lines.append(f"[배경 영상] Pixabay (https://pixabay.com) — {', '.join(dict.fromkeys(_credits)) or 'Pixabay'}")
+    if _wc_credits:
+        lines.append("[사진] Wikimedia Commons")
+        seen = set()
+        for c in _wc_credits:
+            if c["id"] in seen:
+                continue
+            seen.add(c["id"])
+            lines.append(f"- {c['artist']}, {c['license']} · {c['page']}")
+    return "\n".join(lines)
+
+
 def describe(job):
     s = job["script"]
     src = "\n".join(f"- {u}" for u in s.get("sources", [])) or "- (출처 없음)"
-    credits = ", ".join(dict.fromkeys(_credits)) or "Pixabay"
     tags = " ".join(["#Shorts", *[h if h.startswith("#") else f"#{h}" for h in s.get("hashtags", [])]])
     return f"""{s['title']}
 
 [출처]
 {src}
 
-[배경 영상] Pixabay (https://pixabay.com) — {credits}
+{media_credits()}
 [안내] 이 영상은 AI 음성으로 제작되었습니다. 해설은 채널의 의견입니다.
 
 {tags}"""
@@ -433,7 +491,8 @@ def main():
                 continue
             final, dur, engines = render(job)
             if os.environ.get("DRY_RUN", "").strip() in ("1", "yes", "true"):
-                print(f"[시험 모드] 업로드 생략: {final} {dur:.1f}초 배경={_credits}")
+                print(f"[시험 모드] 업로드 생략: {final} {dur:.1f}초 배경={_credits} 사진={[c['title'][:30] for c in _wc_credits]}")
+                print(describe(job))
                 continue
             res = upload(final, f"{s['title']} #Shorts"[:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
             _run_new.extend(job.get("_new_clips", []))
