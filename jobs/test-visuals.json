@@ -1,0 +1,110 @@
+[
+ {
+  "id": "test-visuals-1202",
+  "script": {
+   "format": "numbers",
+   "title": "[시험] 화면 구성 점검",
+   "title_lines": [
+    "[시험]",
+    "화면 구성 점검"
+   ],
+   "scenes": [
+    {
+     "text": "구국열사 쇼츠 제작기 화면 점검 영상입니다.",
+     "subs": [
+      "구국열사 쇼츠 제작기\n화면 점검 영상입니다."
+     ],
+     "keywords": "seoul city hall, seoul city",
+     "photo": "National Assembly Proceeding Hall",
+     "card": {
+      "big": "화면 점검"
+     }
+    },
+    {
+     "text": "막대 도표는 숫자를 비교할 때 씁니다.",
+     "subs": [
+      "막대 도표는 숫자를\n비교할 때 씁니다."
+     ],
+     "keywords": "seoul aerial, seoul city",
+     "visual": {
+      "type": "bar",
+      "title": "예시 수치",
+      "items": [
+       {
+        "label": "2025년",
+        "value": 38,
+        "text": "38조"
+       },
+       {
+        "label": "2026년",
+        "value": 45,
+        "text": "45조",
+        "hi": true
+       }
+      ]
+     }
+    },
+    {
+     "text": "발언 비교 도표는 양쪽 말을 나란히 보여줍니다.",
+     "subs": [
+      "발언 비교 도표는\n양쪽 말을",
+      "나란히 보여줍니다."
+     ],
+     "keywords": "seoul night, city lights",
+     "visual": {
+      "type": "compare",
+      "left": {
+       "who": "A 측",
+       "say": "예시 발언 첫 번째입니다",
+       "when": "11/28"
+      },
+      "right": {
+       "who": "B 측",
+       "say": "예시 발언 두 번째입니다",
+       "when": "12/1"
+      }
+     }
+    },
+    {
+     "text": "일정 도표는 날짜 순서를 차례로 보여줍니다.",
+     "subs": [
+      "일정 도표는\n날짜 순서를",
+      "차례로 보여줍니다."
+     ],
+     "keywords": "seoul traffic, seoul city",
+     "visual": {
+      "type": "timeline",
+      "steps": [
+       {
+        "when": "12/2",
+        "what": "예시 일정 하나"
+       },
+       {
+        "when": "12/9",
+        "what": "예시 일정 둘"
+       },
+       {
+        "when": "12/10",
+        "what": "예시 일정 셋",
+        "hi": true
+       }
+      ]
+     }
+    },
+    {
+     "text": "실제 장소 사진도 배경에 섞어 단조로움을 줄입니다.",
+     "subs": [
+      "실제 장소 사진도\n배경에 섞어",
+      "단조로움을 줄입니다."
+     ],
+     "keywords": "gwanghwamun, seoul city",
+     "photo": "Supreme Court of Korea"
+    }
+   ],
+   "sources": [],
+   "hashtags": [
+    "#시험"
+   ]
+  }
+ }
+]
