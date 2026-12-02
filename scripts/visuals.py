@@ -22,6 +22,12 @@ PEOPLE_RE = re.compile(
     r"family|people|crowd|protest|demonstrat|signing|talks|summit|award|interview|actor|actress|singer|idol|player",
     re.I,
 )
+# 분류(카테고리)로 인물 사진 거름: 제목이 이름뿐인 사진(예: 역대 대법원장 사진)도 잡힘
+PEOPLE_CAT_RE = re.compile(
+    r"births|deaths|portrait|people|\bmen\b|women|politician|justices|judges|members of|presidents of|prime ministers|ministers of|"
+    r"officials|lawyers|actors|actresses|singers|athletes|personnel|faces|families|living people",
+    re.I,
+)
 
 
 def commons_license_ok(lic):
@@ -52,7 +58,9 @@ def commons_search(query, ua):
         "gsrsearch": f"{query} filetype:bitmap",
         "gsrnamespace": 6,
         "gsrlimit": 40,
-        "prop": "imageinfo",
+        "prop": "imageinfo|categories",
+        "clshow": "!hidden",
+        "cllimit": "max",
         "iiprop": "url|size|mime|extmetadata",
         "iiextmetadatafilter": "LicenseShortName|Artist|ObjectName",
         "iiurlheight": 2200,
@@ -71,7 +79,10 @@ def commons_search(query, ua):
                 continue
             if int(ii.get("width") or 0) < 1200 or int(ii.get("height") or 0) < 700:
                 continue
-            if not commons_license_ok(lic) or PEOPLE_RE.search(title):
+            if int(ii.get("height") or 0) > int(ii.get("width") or 0):  # 세로 사진은 인물 사진일 가능성이 높아 제외
+                continue
+            cats = " | ".join(str(c.get("title", "")) for c in (p.get("categories") or []))
+            if not commons_license_ok(lic) or PEOPLE_RE.search(title) or PEOPLE_CAT_RE.search(cats):
                 continue
             out.append({
                 "id": f"wc:{p.get('pageid')}",

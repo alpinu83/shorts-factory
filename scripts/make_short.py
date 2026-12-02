@@ -493,6 +493,16 @@ def main():
             if os.environ.get("DRY_RUN", "").strip() in ("1", "yes", "true"):
                 print(f"[시험 모드] 업로드 생략: {final} {dur:.1f}초 배경={_credits} 사진={[c['title'][:30] for c in _wc_credits]}")
                 print(describe(job))
+                # 장면마다 끝나기 직전 화면을 미리보기로 남김 (도표 애니메이션이 다 그려진 상태 확인용)
+                os.makedirs("previews", exist_ok=True)
+                k = 0
+                while os.path.exists(f"scene{k}.mp4"):
+                    try:
+                        d = duration(f"scene{k}.mp4")
+                        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.1, d - 0.6):.2f}", "-i", f"scene{k}.mp4", "-frames:v", "1", "-vf", "scale=360:-1", f"previews/scene{k}.jpg"])
+                    except Exception as e:  # noqa: BLE001
+                        print(f"미리보기 실패 scene{k}: {e}")
+                    k += 1
                 continue
             res = upload(final, f"{s['title']} #Shorts"[:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
             _run_new.extend(job.get("_new_clips", []))
