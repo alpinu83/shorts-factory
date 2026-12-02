@@ -235,7 +235,7 @@ def _compare(v, ts, te, dur, accent, W):
         ev.append(_line(ts, te, f"{{\\an7{mv(x, y0)}\\bord5\\3c{cols[k]}\\shad0\\1c&H101010&\\1a&H30&\\p1}}m 0 0 l {bw} 0 {bw} {bh} 0 {bh}{{\\p0}}"))
         cx = x + bw // 2
         ev.append(_line(ts, te, f"{{\\an8{mv(cx, y0 + 30)}\\fs54\\1c{cols[k]}}}{_esc(s.get('who'))[:8]}"))
-        say = "\\N".join(_wrap(f"“{_esc(s.get('say'))}”", 8)[:6])
+        say = "\\N".join(_wrap(f"“{_esc(s.get('say'))}”", 9)[:6])
         ev.append(_line(ts, te, f"{{\\an8{mv(cx, y0 + 120)}\\fs50\\1c{WHITE}}}{say}"))
         if s.get("when"):
             ev.append(_line(ts, te, f"{{\\an2{mv(cx, y0 + bh - 24)}\\fs38\\1c{GRAY}}}{_esc(s['when'])[:10]}"))

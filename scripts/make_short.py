@@ -500,6 +500,7 @@ def main():
                     try:
                         d = duration(f"scene{k}.mp4")
                         run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.1, d - 0.6):.2f}", "-i", f"scene{k}.mp4", "-frames:v", "1", "-vf", "scale=360:-1", f"previews/scene{k}.jpg"])
+                        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", "0.8", "-i", f"scene{k}.mp4", "-frames:v", "1", "-vf", "scale=360:-1", f"previews/scene{k}_start.jpg"])
                     except Exception as e:  # noqa: BLE001
                         print(f"미리보기 실패 scene{k}: {e}")
                     k += 1
