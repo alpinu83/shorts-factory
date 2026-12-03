@@ -22,7 +22,8 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 PEOPLE_RE = re.compile(
     r"portrait|headshot|cropped|official photo|profile|speech|speaking|meeting|visit|ceremony|conference|rally|campaign|"
     r"candidate|president|minister|chairman|chairperson|mayor|governor|leader|lawmaker|senator|ambassador|selfie|wedding|"
-    r"family|people|crowd|protest|demonstrat|signing|talks|summit|award|interview|actor|actress|singer|idol|player",
+    r"family|people|crowd|protest|demonstrat|signing|talks|summit|award|interview|actor|actress|singer|idol|player|"
+    r"commemorative|group photo|inauguration|sworn|swearing|opening of the",
     re.I,
 )
 # 분류(카테고리)로 인물 사진 거름: 제목이 이름뿐인 사진(예: 역대 대법원장 사진)도 잡힘
