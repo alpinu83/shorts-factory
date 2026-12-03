@@ -73,12 +73,16 @@ def save_history():
 
 _run_new = []
 # 뉴스와 안 맞는 배경(그린스크린·동물·만화 등)은 거름
-BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves", "cards", "poker", "casino", "gambling", "dice"]
+BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves", "cards", "poker", "casino", "gambling", "dice",
+            # 12/3 오매칭 사례(록 공연 무대·빨간 하트 등) 차단
+            "concert", "stage", "rock", "music", "festival", "guitar", "band", "dance", "disco", "nightclub",
+            "heart", "love", "valentine", "wedding", "black and white", "vintage", "retro", "old film"]
 _used = set()
 _credits = []
 _wc_credits = []  # 위키미디어 사진 출처 (설명란에 파일·작가·이용 조건·주소 표시)
 # 한국 장소 검색어면 위키미디어 사진도 섞음 (Pixabay에 한국 장소 영상이 적음)
 PLACE_RE = re.compile(r"seoul|korea|gwanghwamun|namsan|han river|yeouido|cheong ?wa ?dae|blue house|yongsan|national assembly", re.I)
+BROAD_PLACE_RE = re.compile(r"^(south )?(seoul|korea|korean)( (city|street|streets|night|skyline|traffic|people|crowd|downtown|road))?$", re.I)
 
 
 def commons_clip(query, seg, tag):
@@ -99,7 +103,8 @@ def pixabay_video(keywords, min_dur, exclude=None):
     key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key:
         return None
-    cands = [k for k in keywords.split(",")] + ["seoul city", "city", "crowd"]
+    # 대체 검색어에서 'crowd' 제거(공연장 군중 영상이 잡혔음) → 도시 풍경으로만 대체
+    cands = [k for k in keywords.split(",")] + ["seoul city", "city skyline", "city"]
     seen_q = []
     for q in cands:
         q = q.strip()
@@ -239,7 +244,8 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     seg = dur / n + 0.5
     # 배경 출처 섞기: photo(위키미디어 검색어)가 있으면 첫 칸을 사진으로, 한국 장소 검색어면 둘째 칸을 사진으로
     photo_q = str(scene.get("photo") or "").strip()
-    place = next((k.strip() for k in kw.split(",") if PLACE_RE.search(k)), "")
+    # 한국 장소 검색어 자동 사진은 장소가 구체적일 때만('seoul city'·'korea'처럼 넓은 말은 빼고 Pixabay 영상 사용)
+    place = next((k.strip() for k in kw.split(",") if PLACE_RE.search(k) and not BROAD_PLACE_RE.match(k.strip())), "")
     plan = ["pixabay"] * n
     if photo_q and not visual:
         plan[0] = "photo"
@@ -486,6 +492,7 @@ def main():
                 if os.environ.get("DRY_RUN", "").strip() in ("1", "yes", "true"):
                     print(f"[시험 모드] 주간 정리 업로드 생략: {final} {dur:.1f}초 챕터={len(chapters)}")
                     continue
+                # 공개 전환은 대표님이 Studio에서 직접 (제작기는 항상 비공개, approved 미전달)
                 res = upload(final, s["title"][:100], describe_weekly(job, chapters), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
                 report(job["id"], {"ok": True, "videoId": res["videoId"], "url": f"https://youtu.be/{res['videoId']}", "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
                 continue
@@ -505,10 +512,11 @@ def main():
                         print(f"미리보기 실패 scene{k}: {e}")
                     k += 1
                 continue
+            # 공개 전환은 대표님이 검수 후 Studio에서 직접 (제작기는 항상 비공개, approved 미전달 → public 요청도 private로 강제)
             res = upload(final, f"{s['title']} #Shorts"[:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
             _run_new.extend(job.get("_new_clips", []))
-            print(f"[업로드] {job['id']} → {res.get('url')}")
-            report(job["id"], {"ok": True, "videoId": res["videoId"], "url": res["url"], "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
+            print(f"[업로드] {job['id']} → {res.get('url')} ({res.get('privacy')})")
+            report(job["id"], {"ok": True, "videoId": res["videoId"], "url": res["url"], "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "privacyMismatch": bool(res.get("privacyMismatch")), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
         except SystemExit as e:
             failed += 1
             print(f"[실패] {job.get('id')}: {str(e)[:300]}")

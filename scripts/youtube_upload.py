@@ -24,12 +24,36 @@ def access_token():
         sys.exit(f"TOKEN_ERROR: {e.code} {err} (리프레시 토큰·클라이언트 ID·보안 비밀 확인 필요)")
 
 
-def upload(path, title, description="", privacy="private", tags=None):
-    token = access_token()
-    meta = {
+# (12/3 OUT-261203-XENU) 검수 전 조기 공개 차단: 업로드는 항상 비공개가 기본.
+# 공개(public)·일부공개(unlisted)는 호출할 때 approved=True 와 환경변수 SHORTS_PUBLISH_APPROVED=yes 가 둘 다 있어야만 허용.
+# 현재 어떤 워크플로도 이 환경변수를 주지 않으므로 자동 제작기는 공개 업로드를 할 수 없음. 예약 공개(publishAt)도 보내지 않음.
+APPROVAL_ENV = "SHORTS_PUBLISH_APPROVED"
+
+
+def safe_privacy(requested="private", approved=False):
+    """실제로 보낼 공개 상태. 승인 표시 없이 public/unlisted 요청이 오면 private로 바꿈"""
+    p = str(requested or "private").strip().lower()
+    if p not in ("private", "unlisted", "public"):
+        p = "private"
+    if p != "private":
+        env_ok = os.environ.get(APPROVAL_ENV, "").strip().lower() in ("1", "yes", "true")
+        if not (approved is True and env_ok):
+            print(f"PRIVACY_GUARD: '{p}' 요청이지만 대표님 승인 표시가 없어 비공개(private)로 업로드합니다.")
+            return "private"
+    return p
+
+
+def build_meta(title, description="", privacy="private", tags=None, approved=False):
+    return {
         "snippet": {"title": title[:100], "description": description[:4900], "tags": tags or [], "categoryId": "25"},
-        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True},
+        # publishAt(예약 공개)은 일부러 넣지 않음: 비공개 영상이 정해진 시각에 저절로 공개되는 것 방지
+        "status": {"privacyStatus": safe_privacy(privacy, approved), "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True},
     }
+
+
+def upload(path, title, description="", privacy="private", tags=None, approved=False):
+    meta = build_meta(title, description, privacy, tags, approved)
+    token = access_token()
     size = os.path.getsize(path)
     init = urllib.request.Request(
         "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
@@ -62,6 +86,9 @@ def upload(path, title, description="", privacy="private", tags=None):
         "privacy": res.get("status", {}).get("privacyStatus"),
         "uploadStatus": res.get("status", {}).get("uploadStatus"),
     }
+    if out["privacy"] != meta["status"]["privacyStatus"]:
+        out["privacyMismatch"] = True
+        print(f"PRIVACY_MISMATCH: 요청 {meta['status']['privacyStatus']} / 실제 {out['privacy']} → Studio에서 즉시 확인 필요")
     print("UPLOAD_RESULT " + json.dumps(out, ensure_ascii=False))
     return out
 

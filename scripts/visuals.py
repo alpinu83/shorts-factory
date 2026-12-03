@@ -3,6 +3,9 @@
 1) 위키미디어 공용(Wikimedia Commons) 사진: 국회의사당·대법원·광화문 같은 한국 장소 사진.
    키 없이 쓰는 공개 API. 출처 표시만 하면 되는 이용 조건(퍼블릭 도메인, CC0, CC BY, 공공누리 제1유형)만 사용.
    CC BY-SA(동일조건), NC(비영리), ND(변경금지), GFDL은 쓰지 않음. 인물 사진으로 보이는 파일은 거름.
+   (12/3 OUT-261203-XENU) 본문 전체 검색에 걸린 엉뚱한 사진(1904 선교 보고서·한국전쟁기 사진·방송사 사옥 등)이
+   무작위로 뽑히던 문제 수정: 검색어 단어가 파일 제목·분류에 실제로 있어야 하고(관련성 검사), 한국 관련 사진이어야 하며,
+   1990년 이전 사진·흑백·스캔 문서·지도·그림은 뺌. 점수가 가장 높은 사진을 고르고, 맞는 사진이 없으면 None → Pixabay 영상으로 대체.
 2) 제작기가 직접 그리는 도표 장면(visual): 막대(bar) · 발언 비교(compare) · 일정(timeline).
    ASS 자막 그리기 기능으로 배경 영상 위에 애니메이션으로 그림. 저작권·비용 없음.
 """
@@ -19,7 +22,8 @@ COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 PEOPLE_RE = re.compile(
     r"portrait|headshot|cropped|official photo|profile|speech|speaking|meeting|visit|ceremony|conference|rally|campaign|"
     r"candidate|president|minister|chairman|chairperson|mayor|governor|leader|lawmaker|senator|ambassador|selfie|wedding|"
-    r"family|people|crowd|protest|demonstrat|signing|talks|summit|award|interview|actor|actress|singer|idol|player",
+    r"family|people|crowd|protest|demonstrat|signing|talks|summit|award|interview|actor|actress|singer|idol|player|"
+    r"commemorative|group photo|inauguration|sworn|swearing|opening of the",
     re.I,
 )
 # 분류(카테고리)로 인물 사진 거름: 제목이 이름뿐인 사진(예: 역대 대법원장 사진)도 잡힘
@@ -28,6 +32,83 @@ PEOPLE_CAT_RE = re.compile(
     r"officials|lawyers|actors|actresses|singers|athletes|personnel|faces|families|living people",
     re.I,
 )
+
+
+# 옛 퍼블릭 도메인 자료(스캔 문서·흑백·전쟁기 사진·지도·그림 등)는 현재 뉴스 배경으로 부적합 → 제목·분류에 보이면 뺌
+OLD_RE = re.compile(
+    r"black[ -]and[ -]white|b&w|monochrome|grayscale|greyscale|sepia|historical|history of|old photo|vintage|archive|archival|"
+    r"\bscan|\bbook|page \d|\bp\. ?\d|\breport\b|magazine|newspaper|journal|document|manuscript|\bletter\b|postcard|stamp|\bcoin|banknote|"
+    r"\bmap\b|\bmaps\b|diagram|\bchart|drawing|illustration|painting|engraving|lithograph|poster|logo|emblem|flag of|seal of|"
+    r"korean war|world war|japanese occupation|japanese rule|government-general|joseon|korean empire|colonial|\bmission\b|missionar|"
+    r"u\.s\. army|\bus army|united states army|u\.s\. navy|u\.s\. air force|usfk|dvids|soldiers|troops|\bnara\b|library of congress|"
+    r"broadcasting|broadcaster|\btbs\b|\bkbs\b|\bmbc\b|\bsbs\b|concert|\bstage\b|festival",
+    re.I,
+)
+# 제목·분류에 1990년 이전 연도(예: 1904, 1950s in Seoul)가 보이면 옛 사진으로 봄
+OLD_YEAR_RE = re.compile(r"(?<!\d)(18\d\d|19[0-8]\d)(?:s)?(?!\d)")
+# 분류는 '1950s in Seoul', 'Photographs taken in 1972'처럼 촬영 시기를 뜻하는 형태만 봄 ('Buildings completed in 1975'는 허용)
+OLD_CAT_RE = re.compile(r"(?<!\d)(18\d\d|19[0-8]\d)s? in\b|(?:photographs|photos|images|taken) (?:taken )?(?:in|from) (18\d\d|19[0-8]\d)")
+# 이 채널 배경은 한국 장소 사진만 씀: 제목·분류에 한국 맥락이 있어야 함
+KOREA_RE = re.compile(
+    r"korea|seoul|busan|incheon|gyeonggi|sejong|gwanghwamun|yeouido|yongsan|jongno|gangnam|han river|hangang|namsan|"
+    r"cheong ?wa ?dae|blue house|gyeongbokgung|deoksugung|[\uac00-\ud7a3]",
+    re.I,
+)
+# 관련성 계산에서 빼는 흔한 단어
+STOP = {"of", "the", "in", "and", "at", "on", "for", "to", "a", "an", "south", "republic", "photo", "view", "filetype", "bitmap"}
+MIN_YEAR = 1990
+
+
+def _tokens(q):
+    out = []
+    for t in re.findall(r"[a-z0-9\uac00-\ud7a3]+", str(q or "").lower()):
+        if t in STOP or len(t) < 2:
+            continue
+        t = "korea" if t in ("korean", "koreas") else t
+        if len(t) > 4 and t.endswith("s") and not t.endswith("ss"):
+            t = t[:-1]  # buildings → building
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def _year(meta_date):
+    m = re.search(r"(?<!\d)(1[89]\d\d|20\d\d)(?!\d)", _plain(meta_date))
+    return int(m.group(1)) if m else None
+
+
+def relevance(query, title, cats, date=""):
+    """검색어와 사진의 관련성 점수(0~1)와 탈락 사유. 사유가 있으면 쓰지 않음.
+    - 검색어 단어 중 제목·분류에 실제로 있는 비율(제목 1점, 분류만 0.7점)
+    - 한국 맥락 없음 / 옛 자료·흑백·문서 / 1990년 이전 촬영 → 탈락"""
+    toks = _tokens(query)
+    t_low = str(title or "").lower()
+    c_low = str(cats or "").lower()
+    hay_t = " ".join(_tokens(t_low))
+    hay_c = " ".join(_tokens(c_low))
+    if OLD_RE.search(t_low) or OLD_RE.search(c_low):
+        return 0.0, "옛 자료·문서·흑백·무관 주제"
+    if OLD_YEAR_RE.search(t_low) or OLD_CAT_RE.search(c_low):
+        return 0.0, "1990년 이전 연도 표기"
+    y = _year(date)
+    if y and y < MIN_YEAR:
+        return 0.0, f"촬영 {y}년"
+    if not KOREA_RE.search(t_low + " " + c_low):
+        return 0.0, "한국 관련 아님"
+    if not toks:
+        return 0.0, "검색어 없음"
+    got = 0.0
+    for tk in toks:
+        if re.search(rf"\b{re.escape(tk)}", hay_t):
+            got += 1.0
+        elif re.search(rf"\b{re.escape(tk)}", hay_c):
+            got += 0.7
+    score = got / len(toks)
+    # 단어가 하나뿐인 흔한 검색어(assembly, traffic 등)는 제목에 직접 있어야 함
+    need = 0.99 if len(toks) == 1 else 0.6
+    if score < need:
+        return round(score, 2), "검색어와 무관(제목·분류 불일치)"
+    return round(score, 2), ""
 
 
 def commons_license_ok(lic):
@@ -62,10 +143,10 @@ def commons_search(query, ua):
         "clshow": "!hidden",
         "cllimit": "max",
         "iiprop": "url|size|mime|extmetadata",
-        "iiextmetadatafilter": "LicenseShortName|Artist|ObjectName",
+        "iiextmetadatafilter": "LicenseShortName|Artist|ObjectName|DateTimeOriginal",
         "iiurlheight": 2200,
     }
-    out = []
+    out, rejected = [], []
     try:
         req = urllib.request.Request(COMMONS_API + "?" + urllib.parse.urlencode(params), headers={"User-Agent": ua, "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=30) as r:
@@ -84,7 +165,13 @@ def commons_search(query, ua):
             cats = " | ".join(str(c.get("title", "")) for c in (p.get("categories") or []))
             if not commons_license_ok(lic) or PEOPLE_RE.search(title) or PEOPLE_CAT_RE.search(cats):
                 continue
+            score, why = relevance(query, title, cats, (meta.get("DateTimeOriginal") or {}).get("value"))
+            if why:
+                rejected.append(f"{title[:60]} ({why})")
+                continue
             out.append({
+                "score": score,
+                "rank": len(out),
                 "id": f"wc:{p.get('pageid')}",
                 "title": title,
                 "url": ii.get("thumburl") or ii.get("url"),
@@ -96,8 +183,18 @@ def commons_search(query, ua):
             })
     except Exception as e:  # noqa: BLE001
         print(f"위키미디어 검색 실패({query}): {type(e).__name__}")
+    # 관련성 점수 높은 순 → 같으면 검색 순위 순
+    out.sort(key=lambda h: (-h["score"], h["rank"]))
+    print(f"위키미디어 '{query}': 통과 {len(out)}장, 제외 {len(rejected)}장" + (f" (예: {'; '.join(rejected[:3])})" if rejected else ""))
     _cache[query] = out
     return out
+
+
+def pick_photo(hits):
+    """관련성 최고점 사진 중에서만 고름(무작위로 하위권 사진을 고르지 않음). 최고점이 여러 장이면 상위 3장 중 하나"""
+    top = hits[0]["score"]
+    best = [h for h in hits if h["score"] >= top][:3]
+    return random.choice(best)
 
 
 def commons_photo(query, used, ua):
@@ -106,8 +203,9 @@ def commons_photo(query, used, ua):
         hits = [h for h in commons_search(q, ua) if h["id"] not in used]
         if not hits:
             continue
-        h = random.choice(hits[:8])
+        h = pick_photo(hits)
         used.add(h["id"])
+        print(f"위키미디어 사진 선택('{q}'): {h['title'][:70]} · 관련성 {h['score']}")
         ext = ".png" if h["url"].lower().endswith(".png") else ".jpg"
         path = f"wc_{h['id'][3:]}{ext}"
         req = urllib.request.Request(h["url"], headers={"User-Agent": ua})

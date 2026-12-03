@@ -1,0 +1,40 @@
+[
+ {
+  "id": "xenu-selftest",
+  "script": {
+   "title": "[시험] 배경 사진 관련성 점검",
+   "format": "issue",
+   "scenes": [
+    {
+     "text": "국회 장면 시험입니다.",
+     "keywords": "parliament building",
+     "photo": "assembly"
+    },
+    {
+     "text": "정부 청사 장면 시험입니다.",
+     "keywords": "government building",
+     "photo": "korean government building"
+    },
+    {
+     "text": "교통 장면 시험입니다.",
+     "keywords": "city traffic",
+     "photo": "traffic"
+    },
+    {
+     "text": "국회의사당 장면 시험입니다.",
+     "keywords": "parliament building",
+     "photo": "National Assembly of Korea"
+    },
+    {
+     "text": "대법원 장면 시험입니다.",
+     "keywords": "court building",
+     "photo": "Supreme Court of Korea"
+    }
+   ],
+   "sources": [],
+   "hashtags": [
+    "#시험"
+   ]
+  }
+ }
+]
