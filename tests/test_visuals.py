@@ -41,6 +41,7 @@ FIXTURES = {
         page(3, "Assembly line of a car factory.jpg", ["Automobile factories in Germany"], "CC BY 4.0", "2019"),
         page(4, "National Assembly Proceeding Hall Yeouido Seoul.jpg", ["National Assembly Proceeding Hall", "Yeouido"], "CC BY 2.0", "2019-04-02"),
         page(5, "Korean National Assembly building at night.jpg", ["National Assembly Proceeding Hall"], "CC0", "2022-10-10"),
+        page(6, "Commemorative photo of the opening of the 22nd National Assembly of South Korea.jpg", ["22nd National Assembly of South Korea"], "KOGL Type 1", "2024-09-02"),
     ],
     "korean government building": [
         page(1, "Capitol building Seoul Korean War US Army photo.jpg", ["Korean War photographs", "1950s in Seoul"], PD, "1950"),
@@ -58,7 +59,7 @@ FIXTURES = {
 }
 
 # 원래 쓰던(사람이 보기에) 엉뚱한 사진 번호
-BAD = {"assembly": {1, 2, 3}, "korean government building": {1, 2, 3}, "traffic": {1, 2, 3}}
+BAD = {"assembly": {1, 2, 3, 6}, "korean government building": {1, 2, 3}, "traffic": {1, 2, 3}}
 
 
 class FakeResp(io.BytesIO):
