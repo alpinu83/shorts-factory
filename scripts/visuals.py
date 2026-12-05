@@ -23,13 +23,16 @@ PEOPLE_RE = re.compile(
     r"portrait|headshot|cropped|official photo|profile|speech|speaking|meeting|visit|ceremony|conference|rally|campaign|"
     r"candidate|president|minister|chairman|chairperson|mayor|governor|leader|lawmaker|senator|ambassador|selfie|wedding|"
     r"family|people|crowd|protest|demonstrat|signing|talks|summit|award|interview|actor|actress|singer|idol|player|"
-    r"commemorative|group photo|inauguration|sworn|swearing|opening of the",
+    r"commemorative|group photo|inauguration|sworn|swearing|opening of the|"
+    r"magazine|marie claire|photoshoot|pictorial|fansign|fan meeting|concert|showcase|red carpet|"
+    r"\b\d{6}[_ ][A-Z][a-z]+",  # 12/5: "052920_Jang_Won-young_for_Marie_Claire" 같은 연예인 화보가 경제 쇼츠에 섞임
     re.I,
 )
 # 분류(카테고리)로 인물 사진 거름: 제목이 이름뿐인 사진(예: 역대 대법원장 사진)도 잡힘
 PEOPLE_CAT_RE = re.compile(
     r"births|deaths|portrait|people|\bmen\b|women|politician|justices|judges|members of|presidents of|prime ministers|ministers of|"
-    r"officials|lawyers|actors|actresses|singers|athletes|personnel|faces|families|living people",
+    r"officials|lawyers|actors|actresses|singers|athletes|personnel|faces|families|living people|"
+    r"musicians|entertainers|models|celebrit|television personalities|k-pop|girl groups|boy groups|idols",
     re.I,
 )
 

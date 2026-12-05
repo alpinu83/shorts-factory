@@ -410,6 +410,37 @@ def render_weekly(job):
     return final, total, engines, chapters
 
 
+# 설명란 출처: 기사 주소를 그대로 넣지 않고 언론사 이름만 적는다.
+# 12/5 유튜브가 설명란의 기사 링크(mt.co.kr)를 "스팸·현혹 행위" 정책 위반으로 보고 삭제 조치함.
+# 외부 링크가 위반 판정을 받으면 영상 전체가 내려가고 반복 시 채널 경고(스트라이크)가 될 수 있어 링크 자체를 없앤다.
+OUTLETS = {
+    "yna.co.kr": "연합뉴스", "newsis.com": "뉴시스", "news1.kr": "뉴스1", "mt.co.kr": "머니투데이",
+    "khan.co.kr": "경향신문", "hani.co.kr": "한겨레", "joongang.co.kr": "중앙일보", "donga.com": "동아일보",
+    "chosun.com": "조선일보", "hankookilbo.com": "한국일보", "segye.com": "세계일보", "kmib.co.kr": "국민일보",
+    "mk.co.kr": "매일경제", "hankyung.com": "한국경제", "fnnews.com": "파이낸셜뉴스", "etoday.co.kr": "이투데이",
+    "ajunews.com": "아주경제", "dailian.co.kr": "데일리안", "newdaily.co.kr": "뉴데일리", "pennmike.com": "펜앤드마이크",
+    "ytn.co.kr": "YTN", "kbs.co.kr": "KBS", "sbs.co.kr": "SBS", "imbc.com": "MBC", "tvchosun.com": "TV조선",
+    "jtbc.co.kr": "JTBC", "mbn.co.kr": "MBN", "korea.kr": "대한민국 정책브리핑", "businesspost.co.kr": "비즈니스포스트",
+    "bizwatch.co.kr": "비즈워치", "einfomax.co.kr": "연합인포맥스", "newspim.com": "뉴스핌", "lawtimes.co.kr": "법률신문",
+    "aptn.co.kr": "아파트관리신문", "vop.co.kr": "민중의소리", "koreadaily.com": "미주중앙일보", "edaily.co.kr": "이데일리",
+    "heraldcorp.com": "헤럴드경제", "seoul.co.kr": "서울신문", "munhwa.com": "문화일보", "sedaily.com": "서울경제",
+}
+
+
+def source_lines(sources):
+    names = []
+    for u in sources or []:
+        host = urllib.parse.urlparse(u if "://" in u else "https://" + u).hostname or ""
+        host = host.lower()
+        name = next((v for k, v in OUTLETS.items() if host == k or host.endswith("." + k)), None)
+        if not name:
+            # 모르는 언론사는 주소 대신 "언론 보도"로만 적는다(점(.)이 있으면 유튜브가 링크로 바꿀 수 있음)
+            name = "언론 보도"
+        if name not in names:
+            names.append(name)
+    return "\n".join(f"- {n}" for n in names) or "- (출처 없음)"
+
+
 def stamp(sec):
     sec = int(sec)
     return f"{sec // 60}:{sec % 60:02d}" if sec < 3600 else f"{sec // 3600}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
@@ -417,7 +448,7 @@ def stamp(sec):
 
 def describe_weekly(job, chapters):
     s = job["script"]
-    src = "\n".join(f"- {u}" for u in s.get("sources", [])) or "- (출처 없음)"
+    src = source_lines(s.get("sources", []))
     credits = ", ".join(dict.fromkeys(_credits)) or "Pixabay"
     # 유튜브 챕터: 첫 항목 0:00, 3개 이상, 각 10초 이상일 때 표시됨
     marks = []
@@ -457,7 +488,7 @@ def media_credits():
 
 def describe(job):
     s = job["script"]
-    src = "\n".join(f"- {u}" for u in s.get("sources", [])) or "- (출처 없음)"
+    src = source_lines(s.get("sources", []))
     tags = " ".join(["#Shorts", *[h if h.startswith("#") else f"#{h}" for h in s.get("hashtags", [])]])
     return f"""{s['title']}
 
