@@ -148,5 +148,33 @@ class PrivacyGuardTest(unittest.TestCase):
         self.assertNotIn("SHORTS_PUBLISH_APPROVED", src)
 
 
+class DescriptionAndPeopleTest(unittest.TestCase):
+    """12/5 유튜브 삭제 조치(설명란 기사 링크 = 스팸 정책 위반) 재발 방지 + 연예인 화보 사진 거름"""
+
+    def test_people_filter_catches_celebrity_pictorial(self):
+        self.assertTrue(visuals.PEOPLE_RE.search("File:052920_Jang_Won-young_for_Marie_Claire_Korea_02.png"))
+        self.assertTrue(visuals.PEOPLE_RE.search("052920 Jang Won-young for Marie Claire Korea 02.png"))
+        self.assertTrue(visuals.PEOPLE_CAT_RE.search("Category:K-pop singers | Category:IVE (group)"))
+        self.assertFalse(visuals.PEOPLE_RE.search("File:Seoul_City_Hall_Plaza_20180518_184741.jpg"))
+        self.assertFalse(visuals.PEOPLE_RE.search("File:Aerial_view_of_Seoul_2.jpg"))
+
+    def test_description_has_no_news_links(self):
+        import make_short
+        lines = make_short.source_lines([
+            "https://www.mt.co.kr/estate/2026/11/16/2026111610570117986",
+            "http://www.aptn.co.kr/news/articleView.html?idxno=113281",
+            "https://mobile.newsis.com/view/NISX1",
+            "https://www.newsis.com/view/NISX2",
+            "https://unknown-news.example.kr/a/1",
+        ])
+        self.assertEqual(lines, "- 머니투데이\n- 아파트관리신문\n- 뉴시스\n- 언론 보도")
+        self.assertNotIn("http", lines)
+        self.assertNotIn(".", lines)
+        job = {"script": {"title": "t", "sources": ["https://www.mt.co.kr/x"], "hashtags": ["#a"]}}
+        desc = make_short.describe(job)
+        self.assertNotIn("mt.co.kr", desc)
+        self.assertIn("머니투데이", desc)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
