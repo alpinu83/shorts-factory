@@ -4,6 +4,7 @@
 장면을 이어 붙여 업로드. 비밀값은 환경변수로만 받고 출력하지 않음.
 """
 import json
+import math
 import os
 import random
 import re
@@ -226,10 +227,41 @@ Dialogue: 0,{ass_time(0)},{ass_time(dur)},Title,,0,0,0,,{title_lines}
         f.write(header + card_event + "\n".join(events) + "\n")
 
 
+def trim_silence(src, dst):
+    """TTS 앞뒤 무음(-45dB)만 잘라내 장면 사이 늘어짐을 줄임 (실패·과절단 시 원본 유지)."""
+    af = (
+        "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB,"
+        "areverse,"
+        "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB,"
+        "areverse"
+    )
+    try:
+        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-af", af, dst])
+        if os.path.exists(dst) and duration(dst) >= 0.2:
+            return dst
+    except Exception as e:  # noqa: BLE001
+        print(f"무음 자르기 건너뜀({src}): {str(e)[:120]}")
+    return src
+
+
+def bg_count(dur, visual=None):
+    """배경 분할 개수: 도표 장면은 1개 유지, 일반 장면은 약 2.5초마다 교체(최대 3개)."""
+    return 1 if visual else max(1, min(3, math.ceil(dur / 2.5)))
+
+
+def zoom_filter(seg, zoom_in=True):
+    """배경마다 1.00↔1.06 느린 줌 적용(장면마다 줌인/줌아웃 번갈아, 자막·제목은 concat 뒤 적용)."""
+    frames = max(2, int(round(seg * 30)))
+    prog = f"min((in-1)/{frames - 1},1)"
+    z = f"1+0.06*{prog}" if zoom_in else f"1.06-0.06*{prog}"
+    return f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps=30,setsar=1"
+
+
 def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     audio = f"s{i}.mp3"
     engine = tts(scene["text"], audio, rate)
-    dur = duration(audio) + 0.35
+    audio = trim_silence(audio, f"s{i}_trim.wav")
+    dur = duration(audio) + 0.15
     ass = f"s{i}.ass"
     visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else None
     write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines, fmt=fmt, view=bool(scene.get("view")), visual=visual)
@@ -239,8 +271,8 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     look = f"eq=brightness=-0.12:saturation=0.85,subtitles={ass}"
     if visual:  # 도표 장면: 배경을 흐리고 어둡게 해서 도표가 잘 보이게
         look = f"boxblur=16:2,eq=brightness=-0.30:saturation=0.6,subtitles={ass}"
-    # 4.5초 넘는 장면은 배경 2개로 나눠 화면이 자주 바뀌게 (도표 장면은 1개)
-    n = 2 if dur > 4.5 and not visual else 1
+    # 약 2.5초마다 배경 교체(최대 3개), 도표 장면은 1개 유지
+    n = bg_count(dur, visual)
     seg = dur / n + 0.5
     # 배경 출처 섞기: photo(위키미디어 검색어)가 있으면 첫 칸을 사진으로, 한국 장소 검색어면 둘째 칸을 사진으로
     photo_q = str(scene.get("photo") or "").strip()
@@ -249,7 +281,7 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     plan = ["pixabay"] * n
     if photo_q and not visual:
         plan[0] = "photo"
-    elif place and n == 2:
+    elif place and n >= 2:
         plan[1] = "photo"
     bgs = []
     for k, src in enumerate(plan):
@@ -266,12 +298,13 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
         parts = [f"[0:v]{base}[c0]"]
     else:
         seg = dur / len(bgs)
+        zf = zoom_filter(seg, zoom_in=(i % 2 == 0))
         for k, b in enumerate(bgs):
             inputs += ["-stream_loop", "-1", "-i", b]
-            parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS[c{k}]")
+            parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS,{zf}[c{k}]")
     nv = max(1, len(bgs))
     joined = "".join(f"[c{k}]" for k in range(nv))
-    fc = ";".join(parts) + (f";{joined}concat=n={nv}:v=1:a=0[cv]" if nv > 1 else ";[c0]null[cv]") + f";[cv]{look}[v];[{nv}:a]apad=pad_dur=0.35[a]"
+    fc = ";".join(parts) + (f";{joined}concat=n={nv}:v=1:a=0[cv]" if nv > 1 else ";[c0]null[cv]") + f";[cv]{look}[v];[{nv}:a]apad=pad_dur=0.15[a]"
     run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-i", audio, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{dur:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", out])
     return out, dur, engine
 
@@ -490,7 +523,9 @@ def describe(job):
     s = job["script"]
     src = source_lines(s.get("sources", []))
     tags = " ".join(["#Shorts", *[h if h.startswith("#") else f"#{h}" for h in s.get("hashtags", [])]])
-    return f"""{s['title']}
+    q = str(s.get("question") or "").strip()
+    head = f"{q}\n\n{s['title']}" if q else s["title"]
+    return f"""{head}
 
 [출처]
 {src}
@@ -544,7 +579,7 @@ def main():
                     k += 1
                 continue
             # 공개 전환은 대표님이 검수 후 Studio에서 직접 (제작기는 항상 비공개, approved 미전달 → public 요청도 private로 강제)
-            res = upload(final, f"{s['title']} #Shorts"[:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
+            res = upload(final, s["title"][:100], describe(job), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
             _run_new.extend(job.get("_new_clips", []))
             print(f"[업로드] {job['id']} → {res.get('url')} ({res.get('privacy')})")
             report(job["id"], {"ok": True, "videoId": res["videoId"], "url": res["url"], "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "privacyMismatch": bool(res.get("privacyMismatch")), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})

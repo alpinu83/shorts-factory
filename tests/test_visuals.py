@@ -176,5 +176,45 @@ class DescriptionAndPeopleTest(unittest.TestCase):
         self.assertIn("머니투데이", desc)
 
 
+class RetentionEnhancementTest(unittest.TestCase):
+    """12/7 쇼츠 완시율 개선: 무음 단축·배경 2.5초 교체·느린 줌·제목 #Shorts 제거·질문 첫 줄"""
+
+    def test_bg_count_splits_every_2_5s_up_to_3_and_keeps_1_for_visual(self):
+        import make_short
+        self.assertEqual(make_short.bg_count(2.0), 1)
+        self.assertEqual(make_short.bg_count(2.5), 1)
+        self.assertEqual(make_short.bg_count(2.6), 2)
+        self.assertEqual(make_short.bg_count(5.0), 2)
+        self.assertEqual(make_short.bg_count(5.1), 3)
+        self.assertEqual(make_short.bg_count(12.0), 3)
+        self.assertEqual(make_short.bg_count(8.0, visual={"type": "bar"}), 1)
+
+    def test_zoom_filter_alternates_in_and_out(self):
+        import make_short
+        z_in = make_short.zoom_filter(3.0, zoom_in=True)
+        z_out = make_short.zoom_filter(3.0, zoom_in=False)
+        self.assertIn("z='1+0.06*", z_in)
+        self.assertIn("z='1.06-0.06*", z_out)
+        self.assertIn("d=1:s=1080x1920:fps=30", z_in)
+        self.assertIn("d=1:s=1080x1920:fps=30", z_out)
+
+    def test_describe_prepends_question_and_keeps_shorts_hashtag(self):
+        import make_short
+        job = {"script": {"title": "제목", "question": "여러분 생각은 어떠신가요?", "sources": [], "hashtags": ["#경제"]}}
+        desc = make_short.describe(job)
+        self.assertTrue(desc.startswith("여러분 생각은 어떠신가요?\n\n제목\n"))
+        self.assertIn("#Shorts #경제", desc)
+        job_no_q = {"script": {"title": "제목만", "sources": [], "hashtags": ["#경제"]}}
+        self.assertTrue(make_short.describe(job_no_q).startswith("제목만\n"))
+
+    def test_upload_title_has_no_shorts_suffix(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "scripts", "make_short.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn('{s[\'title\']} #Shorts', src)
+        self.assertIn('upload(final, s["title"][:100], describe(job)', src)
+        self.assertIn('apad=pad_dur=0.15[a]', src)
+        self.assertIn('start_threshold=-45dB', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
