@@ -7,11 +7,32 @@ import urllib.parse
 import urllib.request
 
 
-def access_token():
+def _resolve_credentials(env_prefix="YT_"):
+    """채널별 OAuth 환경변수 조회. 리프레시 토큰은 채널 전용 변수만 허용해 오업로드를 막음."""
+    prefix = env_prefix or "YT_"
+    refresh_token = os.environ.get(f"{prefix}REFRESH_TOKEN", "").strip()
+    client_id = os.environ.get(f"{prefix}CLIENT_ID", "").strip()
+    client_secret = os.environ.get(f"{prefix}CLIENT_SECRET", "").strip()
+    if prefix != "YT_":
+        # OAuth 앱(client_id/secret)은 공유 가능, 단 refresh_token은 절대 YT_로 폴백하지 않음
+        client_id = client_id or os.environ.get("YT_CLIENT_ID", "").strip()
+        client_secret = client_secret or os.environ.get("YT_CLIENT_SECRET", "").strip()
+    return client_id, client_secret, refresh_token
+
+
+def has_credentials(env_prefix="YT_"):
+    """해당 채널 업로드에 필요한 OAuth 인증 환경변수가 모두 설정되었는지 반환."""
+    return all(_resolve_credentials(env_prefix))
+
+
+def access_token(env_prefix="YT_"):
+    client_id, client_secret, refresh_token = _resolve_credentials(env_prefix)
+    if not (client_id and client_secret and refresh_token):
+        sys.exit(f"TOKEN_MISSING: {env_prefix}REFRESH_TOKEN 등 채널 인증 환경변수가 없습니다.")
     data = urllib.parse.urlencode({
-        "client_id": os.environ["YT_CLIENT_ID"].strip(),
-        "client_secret": os.environ["YT_CLIENT_SECRET"].strip(),
-        "refresh_token": os.environ["YT_REFRESH_TOKEN"].strip(),
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "refresh_token": refresh_token,
         "grant_type": "refresh_token",
     }).encode()
     req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data, method="POST")
@@ -22,6 +43,27 @@ def access_token():
         body = e.read().decode(errors="replace")
         err = json.loads(body).get("error", "unknown") if body.startswith("{") else "unknown"
         sys.exit(f"TOKEN_ERROR: {e.code} {err} (리프레시 토큰·클라이언트 ID·보안 비밀 확인 필요)")
+
+
+def _verify_expected_channel(token, expected_channel_id):
+    """토큰이 가리키는 채널 ID가 기대값과 다르면 업로드 전에 중단 (upload 전용 스코프면 403 무시)."""
+    req = urllib.request.Request(
+        "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            items = json.load(r).get("items", [])
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return
+        return
+    except Exception:  # noqa: BLE001
+        return
+    if items:
+        actual = items[0].get("id")
+        if actual and actual != expected_channel_id:
+            sys.exit(f"CHANNEL_MISMATCH: 요청 채널 {expected_channel_id} / 토큰 채널 {actual} → 업로드를 중단합니다.")
 
 
 # (12/3 OUT-261203-XENU) 검수 전 조기 공개 차단: 업로드는 항상 비공개가 기본.
@@ -43,17 +85,42 @@ def safe_privacy(requested="private", approved=False):
     return p
 
 
-def build_meta(title, description="", privacy="private", tags=None, approved=False):
+def build_meta(title, description="", privacy="private", tags=None, approved=False, category_id="25", contains_synthetic_media=True):
     return {
-        "snippet": {"title": title[:100], "description": description[:4900], "tags": tags or [], "categoryId": "25"},
+        "snippet": {"title": title[:100], "description": description[:4900], "tags": tags or [], "categoryId": str(category_id)},
         # publishAt(예약 공개)은 일부러 넣지 않음: 비공개 영상이 정해진 시각에 저절로 공개되는 것 방지
-        "status": {"privacyStatus": safe_privacy(privacy, approved), "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True},
+        "status": {
+            "privacyStatus": safe_privacy(privacy, approved),
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": bool(contains_synthetic_media),
+        },
     }
 
 
-def upload(path, title, description="", privacy="private", tags=None, approved=False):
-    meta = build_meta(title, description, privacy, tags, approved)
-    token = access_token()
+def upload(
+    path,
+    title,
+    description="",
+    privacy="private",
+    tags=None,
+    approved=False,
+    category_id="25",
+    contains_synthetic_media=True,
+    env_prefix="YT_",
+    expected_channel_id=None,
+):
+    meta = build_meta(
+        title,
+        description,
+        privacy,
+        tags,
+        approved,
+        category_id=category_id,
+        contains_synthetic_media=contains_synthetic_media,
+    )
+    token = access_token(env_prefix=env_prefix)
+    if expected_channel_id:
+        _verify_expected_channel(token, expected_channel_id)
     size = os.path.getsize(path)
     init = urllib.request.Request(
         "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
@@ -85,10 +152,16 @@ def upload(path, title, description="", privacy="private", tags=None, approved=F
         "channelTitle": res.get("snippet", {}).get("channelTitle"),
         "privacy": res.get("status", {}).get("privacyStatus"),
         "uploadStatus": res.get("status", {}).get("uploadStatus"),
+        "containsSyntheticMedia": res.get("status", {}).get("containsSyntheticMedia"),
     }
     if out["privacy"] != meta["status"]["privacyStatus"]:
         out["privacyMismatch"] = True
         print(f"PRIVACY_MISMATCH: 요청 {meta['status']['privacyStatus']} / 실제 {out['privacy']} → Studio에서 즉시 확인 필요")
+    if expected_channel_id and out["channelId"] and out["channelId"] != expected_channel_id:
+        out["channelMismatch"] = True
+        print(f"CHANNEL_MISMATCH: 기대 {expected_channel_id} / 실제 {out['channelId']} → Studio에서 즉시 확인 필요")
+    if meta["status"]["containsSyntheticMedia"] and out.get("containsSyntheticMedia") is not True:
+        print("SYNTHETIC_MEDIA_CHECK: API 응답에 containsSyntheticMedia=true가 확인되지 않았습니다 → Studio 업로드 화면에서 수동으로 켜 주세요.")
     print("UPLOAD_RESULT " + json.dumps(out, ensure_ascii=False))
     return out
 

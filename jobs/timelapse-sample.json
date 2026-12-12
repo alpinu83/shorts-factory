@@ -1,0 +1,18 @@
+{
+  "id": "ocean-spire-sample",
+  "title": "Building an Ocean Megastructure in 60 Seconds",
+  "description": "Concept timelapse of a futuristic offshore megastructure rising from the ocean floor.",
+  "hashtags": [
+    "#timelapse",
+    "#megastructure",
+    "#architecture",
+    "#aiart",
+    "#Shorts"
+  ],
+  "loop": true,
+  "crossfade_sec": 0.15,
+  "loop_fade_sec": 0.5,
+  "loop_mode": "crossfade",
+  "max_duration_sec": 60.0,
+  "category_id": "28"
+}
