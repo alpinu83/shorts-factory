@@ -3,9 +3,6 @@ name: make-timelapse
 # 공개 Google Drive 폴더에서 타임랩스 클립 7개(clip_0~6.mp4 + 선택 clip_overrides)를 받아
 # make_timelapse.py로 합친 뒤 ShowIt(@ShowIt-p3f) 채널에 비공개(private) 업로드 (dry_run=true 또는 토큰 미설정 시 dry-run)
 on:
-  push:
-    branches:
-      - feat/timelapse-upload
   workflow_dispatch:
     inputs:
       drive_folder_id:
@@ -41,9 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id || '1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA' }}
+      DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
       JOB_FILE: ${{ inputs.job_file || 'jobs/timelapse/ep001.json' }}
-      CLIP_OVERRIDES: ${{ github.event_name == 'workflow_dispatch' && inputs.clip_overrides || 'clip_4=clip_4_v2.mp4' }}
+      CLIP_OVERRIDES: ${{ inputs.clip_overrides }}
       RAW_DIR: /tmp/timelapse-raw
       CLIP_DIR: /tmp/timelapse-clips
       ARTIFACT_DIR: /tmp/timelapse-artifacts

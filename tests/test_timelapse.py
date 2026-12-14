@@ -525,6 +525,8 @@ class TimelapseUnitTest(unittest.TestCase):
             wf = f.read()
         self.assertIn("workflow_dispatch:", wf)
         self.assertNotIn("schedule:", wf)
+        self.assertNotIn("\n  push:", wf)
+        self.assertNotIn("\n  pull_request:", wf)
         self.assertIn("drive_folder_id:", wf)
         self.assertIn("job_file:", wf)
         self.assertIn("jobs/timelapse/ep001.json", wf)
