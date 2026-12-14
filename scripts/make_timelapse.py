@@ -298,6 +298,32 @@ def load_job(input_dir, job_path=None):
     }
 
 
+def parse_clip_overrides(raw, count=CLIP_COUNT):
+    """'clip_4=clip_4_v2.mp4,clip_2=clip_2_alt.mp4' 형식의 슬롯 덮어쓰기 문자열을 파싱."""
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    overrides = {}
+    for token in re.split(r"[,;\r\n]+", text):
+        entry = token.strip()
+        if not entry:
+            continue
+        if "=" not in entry:
+            raise ValueError(f"clip_overrides 형식이 잘못되었습니다(예: clip_4=clip_4_v2.mp4): {entry!r}")
+        slot_raw, src_raw = [x.strip() for x in entry.split("=", 1)]
+        m = re.fullmatch(r"clip_(\d+)(?:\.mp4)?", slot_raw, flags=re.IGNORECASE)
+        if not m:
+            raise ValueError(f"clip_overrides 슬롯 이름이 잘못되었습니다: {slot_raw!r}")
+        idx = int(m.group(1))
+        if idx < 0 or idx >= count:
+            raise ValueError(f"clip_overrides 슬롯 번호가 범위(0~{count - 1})를 벗어났습니다: {slot_raw!r}")
+        if not src_raw or "/" in src_raw or "\\" in src_raw or ".." in src_raw:
+            raise ValueError(f"clip_overrides 원본 파일 이름이 잘못되었습니다: {src_raw!r}")
+        src_name = src_raw if src_raw.lower().endswith(".mp4") else f"{src_raw}.mp4"
+        overrides[f"clip_{idx}.mp4"] = src_name
+    return overrides
+
+
 def discover_clips(input_dir, count=CLIP_COUNT):
     """입력 폴더에서 clip_0.mp4 ~ clip_{count-1}.mp4 경로 목록을 순서대로 검증·반환."""
     clips = [os.path.join(input_dir, f"clip_{i}.mp4") for i in range(count)]
@@ -1169,6 +1195,32 @@ def merge_clips(
     }
 
 
+def verify_showit_channel():
+    """업로드 전 ShowIt(@ShowIt-p3f) 채널 토큰 검증 (토큰 없으면 dry-run 안내만 남기고 통과)."""
+    if not youtube_upload.has_credentials(SHOWIT_ENV_PREFIX):
+        print(
+            f"[DRY-RUN] {SHOWIT_ENV_PREFIX}REFRESH_TOKEN 등 ShowIt({SHOWIT_CHANNEL_HANDLE}) 채널 인증 토큰이 없어 "
+            "채널 확인을 건너뜁니다(자동 dry-run)."
+        )
+        return {
+            "checked": False,
+            "reason": "missing_showit_credentials",
+            "targetChannelHandle": SHOWIT_CHANNEL_HANDLE,
+            "targetChannelId": SHOWIT_CHANNEL_ID,
+        }
+    info = youtube_upload.verify_channel(
+        env_prefix=SHOWIT_ENV_PREFIX,
+        expected_channel_id=SHOWIT_CHANNEL_ID,
+        expected_handle=SHOWIT_CHANNEL_HANDLE,
+    )
+    return {
+        "checked": True,
+        "channel": info,
+        "targetChannelHandle": SHOWIT_CHANNEL_HANDLE,
+        "targetChannelId": SHOWIT_CHANNEL_ID,
+    }
+
+
 def upload_to_showit(video_path, job, dry_run=False):
     """ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시로 업로드. 토큰이 없으면 자동 dry-run."""
     title = job["title"][:100]
@@ -1203,7 +1255,7 @@ def upload_to_showit(video_path, job, dry_run=False):
             "meta": meta,
         }
 
-    # 공개 금지: 항상 privacy="private", approved 미전달
+    # 공개 금지: 항상 privacy="private", approved 미전달, 업로드 전 ShowIt 채널 엄격 검증
     res = youtube_upload.upload(
         video_path,
         title,
@@ -1214,6 +1266,8 @@ def upload_to_showit(video_path, job, dry_run=False):
         contains_synthetic_media=True,
         env_prefix=SHOWIT_ENV_PREFIX,
         expected_channel_id=SHOWIT_CHANNEL_ID,
+        expected_handle=SHOWIT_CHANNEL_HANDLE,
+        strict_channel_check=True,
     )
     res["dryRun"] = False
     res["targetChannelHandle"] = SHOWIT_CHANNEL_HANDLE
@@ -1266,14 +1320,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="8초 9:16 타임랩스 클립 7개(clip_0~6.mp4)를 영어 내레이션·자막 포함 1080x1920 루프 쇼츠로 합치고 ShowIt 채널에 비공개 업로드합니다."
     )
-    parser.add_argument("input_dir", help="clip_0.mp4~clip_6.mp4와 job.json이 들어 있는 폴더 경로")
+    parser.add_argument("input_dir", nargs="?", help="clip_0.mp4~clip_6.mp4와 job.json이 들어 있는 폴더 경로")
     parser.add_argument("-o", "--output", help="출력 MP4 파일 경로 (기본: <input_dir>/timelapse_<id>.mp4)")
     parser.add_argument("--job", help="job JSON 파일 경로 (기본: <input_dir>/job.json 또는 유일한 *.json)")
     parser.add_argument("--crossfade", type=float, default=None, help="클립 이음새 크로스페이드 길이(0.0~0.2초)")
     parser.add_argument("--voice", default=None, help=f"영어 TTS 음성 이름 (기본: {DEFAULT_TTS_VOICE})")
     parser.add_argument("--preview-dir", default=None, help="검수용 미리보기 캡처 3장을 저장할 폴더 경로")
     parser.add_argument("--dry-run", action="store_true", help="영상을 합치기만 하고 업로드는 실행하지 않음")
+    parser.add_argument(
+        "--verify-showit-channel",
+        action="store_true",
+        help="업로드 없이 SHOWIT_YT_REFRESH_TOKEN으로 channels.list(mine=true)를 호출해 ShowIt(@ShowIt-p3f) 채널인지 검증",
+    )
     args = parser.parse_args(argv)
+
+    if args.verify_showit_channel:
+        check_res = verify_showit_channel()
+        print("SHOWIT_CHANNEL_CHECK " + json.dumps(check_res, ensure_ascii=False))
+        return check_res
+
+    if not args.input_dir:
+        parser.error("input_dir 인자가 필요합니다 (또는 --verify-showit-channel 사용).")
 
     result = process_folder(
         args.input_dir,

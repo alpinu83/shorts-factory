@@ -25,6 +25,19 @@ def has_credentials(env_prefix="YT_"):
     return all(_resolve_credentials(env_prefix))
 
 
+def _extract_oauth_error_name(raw_body):
+    """OAuth 오류 응답에서 오류 이름(예: invalid_client)만 안전하게 추출."""
+    text = (raw_body or "").strip()
+    if text.startswith("{"):
+        try:
+            err = json.loads(text).get("error")
+            if isinstance(err, str) and err.strip():
+                return err.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    return "unknown"
+
+
 def access_token(env_prefix="YT_"):
     client_id, client_secret, refresh_token = _resolve_credentials(env_prefix)
     if not (client_id and client_secret and refresh_token):
@@ -41,14 +54,90 @@ def access_token(env_prefix="YT_"):
             return json.load(r)["access_token"]
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors="replace")
-        err = json.loads(body).get("error", "unknown") if body.startswith("{") else "unknown"
+        err = _extract_oauth_error_name(body)
         sys.exit(f"TOKEN_ERROR: {e.code} {err} (리프레시 토큰·클라이언트 ID·보안 비밀 확인 필요)")
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f"TOKEN_ERROR: {type(e).__name__}")
 
 
-def _verify_expected_channel(token, expected_channel_id):
-    """토큰이 가리키는 채널 ID가 기대값과 다르면 업로드 전에 중단 (upload 전용 스코프면 403 무시)."""
+def _extract_api_error_reason(raw_body):
+    """YouTube API 오류 응답에서 reason/status 이름만 안전하게 추출."""
+    text = (raw_body or "").strip()
+    if text.startswith("{"):
+        try:
+            err_obj = json.loads(text).get("error", {})
+            if isinstance(err_obj, dict):
+                errors = err_obj.get("errors")
+                if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                    reason = errors[0].get("reason")
+                    if isinstance(reason, str) and reason.strip():
+                        return reason.strip()
+                status = err_obj.get("status")
+                if isinstance(status, str) and status.strip():
+                    return status.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    return "unknown"
+
+
+def fetch_channel_info(token):
+    """channels.list(part=id,snippet&mine=true)로 토큰 소유 채널의 ID·이름·핸들 조회."""
     req = urllib.request.Request(
-        "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
+        "https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            items = json.load(r).get("items", [])
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")
+        reason = _extract_api_error_reason(body)
+        sys.exit(f"CHANNEL_CHECK_ERROR: {e.code} {reason}")
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f"CHANNEL_CHECK_ERROR: {type(e).__name__}")
+    if not items:
+        sys.exit("CHANNEL_CHECK_ERROR: empty_channel_list")
+    item = items[0]
+    snippet = item.get("snippet") or {}
+    return {
+        "id": str(item.get("id") or "").strip(),
+        "title": str(snippet.get("title") or "").strip(),
+        "handle": str(snippet.get("customUrl") or "").strip(),
+    }
+
+
+def verify_channel(env_prefix="YT_", expected_channel_id=None, expected_handle=None, token=None):
+    """토큰으로 channels.list(mine=true) 호출 → 채널 이름·핸들·ID를 로그에 남기고 기대 채널이 아니면 즉시 중단."""
+    tok = token or access_token(env_prefix=env_prefix)
+    info = fetch_channel_info(tok)
+    ch_id = info["id"]
+    ch_title = info["title"]
+    ch_handle = info["handle"]
+    print(f"CHANNEL_CHECK: title={ch_title!r} handle={ch_handle!r} id={ch_id!r}")
+    if expected_channel_id and ch_id != expected_channel_id:
+        sys.exit(
+            f"CHANNEL_MISMATCH: expected_id={expected_channel_id} actual_id={ch_id} "
+            f"actual_title={ch_title!r} actual_handle={ch_handle!r} → 업로드를 중단합니다."
+        )
+    if expected_handle and ch_handle and ch_handle.lower() != expected_handle.lower():
+        sys.exit(
+            f"CHANNEL_MISMATCH: expected_handle={expected_handle} actual_handle={ch_handle} "
+            f"actual_id={ch_id} actual_title={ch_title!r} → 업로드를 중단합니다."
+        )
+    print(f"CHANNEL_CHECK_OK: {ch_title} ({ch_handle or 'no-handle'}, {ch_id})")
+    return info
+
+
+def _verify_expected_channel(token, expected_channel_id, expected_handle=None, strict=False):
+    """토큰이 가리키는 채널 ID가 기대값과 다르면 업로드 전에 중단."""
+    if strict:
+        return verify_channel(
+            expected_channel_id=expected_channel_id,
+            expected_handle=expected_handle,
+            token=token,
+        )
+    req = urllib.request.Request(
+        "https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true",
         headers={"Authorization": f"Bearer {token}"},
     )
     try:
@@ -56,14 +145,15 @@ def _verify_expected_channel(token, expected_channel_id):
             items = json.load(r).get("items", [])
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            return
-        return
+            return None
+        return None
     except Exception:  # noqa: BLE001
-        return
+        return None
     if items:
         actual = items[0].get("id")
         if actual and actual != expected_channel_id:
             sys.exit(f"CHANNEL_MISMATCH: 요청 채널 {expected_channel_id} / 토큰 채널 {actual} → 업로드를 중단합니다.")
+    return None
 
 
 # (12/3 OUT-261203-XENU) 검수 전 조기 공개 차단: 업로드는 항상 비공개가 기본.
@@ -108,6 +198,8 @@ def upload(
     contains_synthetic_media=True,
     env_prefix="YT_",
     expected_channel_id=None,
+    expected_handle=None,
+    strict_channel_check=False,
 ):
     meta = build_meta(
         title,
@@ -119,8 +211,13 @@ def upload(
         contains_synthetic_media=contains_synthetic_media,
     )
     token = access_token(env_prefix=env_prefix)
-    if expected_channel_id:
-        _verify_expected_channel(token, expected_channel_id)
+    if expected_channel_id or expected_handle or strict_channel_check:
+        _verify_expected_channel(
+            token,
+            expected_channel_id,
+            expected_handle=expected_handle,
+            strict=strict_channel_check,
+        )
     size = os.path.getsize(path)
     init = urllib.request.Request(
         "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",

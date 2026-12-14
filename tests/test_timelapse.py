@@ -4,14 +4,17 @@
   python -m unittest discover -s tests -v
 (Windows 등에서 ffmpeg가 PATH에 없으면 FFMPEG_BIN 환경변수로 지정)
 """
+import io
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import wave
 from unittest import mock
 
@@ -386,6 +389,159 @@ class TimelapseUnitTest(unittest.TestCase):
                 self.assertTrue(kwargs["contains_synthetic_media"])
                 self.assertEqual(kwargs["env_prefix"], "SHOWIT_YT_")
                 self.assertEqual(kwargs["expected_channel_id"], "UC5YJI9-LqtowXULE0_wclvg")
+                self.assertEqual(kwargs["expected_handle"], "@ShowIt-p3f")
+                self.assertTrue(kwargs["strict_channel_check"])
+
+    def test_showit_dry_run_skips_upload_even_when_token_present(self):
+        env = {
+            "YT_CLIENT_ID": "cid",
+            "YT_CLIENT_SECRET": "csec",
+            "SHOWIT_YT_REFRESH_TOKEN": "showit_refresh",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(youtube_upload, "upload") as m_up:
+                job = {"title": "DryRun With Token", "description": "Body", "hashtags": ["#Shorts"]}
+                res = make_timelapse.upload_to_showit("out.mp4", job, dry_run=True)
+                self.assertTrue(res["dryRun"])
+                self.assertEqual(res["reason"], "dry_run_requested")
+                self.assertEqual(res["meta"]["status"]["privacyStatus"], "private")
+                self.assertNotIn("publishAt", res["meta"]["status"])
+                m_up.assert_not_called()
+
+    def test_parse_clip_overrides(self):
+        self.assertEqual(make_timelapse.parse_clip_overrides(""), {})
+        self.assertEqual(
+            make_timelapse.parse_clip_overrides("clip_4=clip_4_v2.mp4"),
+            {"clip_4.mp4": "clip_4_v2.mp4"},
+        )
+        self.assertEqual(
+            make_timelapse.parse_clip_overrides("clip_4.mp4=clip_4_v2.mp4, clip_2=clip_2_fix"),
+            {"clip_4.mp4": "clip_4_v2.mp4", "clip_2.mp4": "clip_2_fix.mp4"},
+        )
+        for bad in ("clip_7=foo.mp4", "badslot=foo.mp4", "clip_4=../evil.mp4", "clip_4=a/b.mp4", "no_equals"):
+            with self.assertRaises(ValueError):
+                make_timelapse.parse_clip_overrides(bad)
+
+    def test_access_token_logs_only_error_name_without_leaking_secrets(self):
+        env = {
+            "YT_CLIENT_ID": "cid_secret_value",
+            "YT_CLIENT_SECRET": "csec_secret_value",
+            "SHOWIT_YT_REFRESH_TOKEN": "rtok_secret_value",
+        }
+        err_body = b'{"error": "invalid_client", "error_description": "Unauthorized client secret details"}'
+        http_err = urllib.error.HTTPError(
+            "https://oauth2.googleapis.com/token",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(err_body),
+        )
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(youtube_upload.urllib.request, "urlopen", side_effect=http_err):
+                with self.assertRaises(SystemExit) as ctx:
+                    youtube_upload.access_token("SHOWIT_YT_")
+        msg = str(ctx.exception)
+        self.assertIn("TOKEN_ERROR: 401 invalid_client", msg)
+        self.assertNotIn("csec_secret_value", msg)
+        self.assertNotIn("rtok_secret_value", msg)
+        self.assertNotIn("Unauthorized client secret details", msg)
+
+    def test_verify_showit_channel_matches_showit_and_blocks_wrong_channel(self):
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        env = {
+            "YT_CLIENT_ID": "cid",
+            "YT_CLIENT_SECRET": "csec",
+            "SHOWIT_YT_REFRESH_TOKEN": "showit_rt",
+        }
+        # 1) ShowIt 채널 정상 통과
+        showit_payload = json.dumps({
+            "items": [{
+                "id": "UC5YJI9-LqtowXULE0_wclvg",
+                "snippet": {"title": "ShowIt", "customUrl": "@showit-p3f"},
+            }]
+        }).encode()
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(youtube_upload, "access_token", return_value="fake_tok"):
+                with mock.patch.object(
+                    youtube_upload.urllib.request,
+                    "urlopen",
+                    return_value=_FakeResp(showit_payload),
+                ):
+                    res = make_timelapse.verify_showit_channel()
+        self.assertTrue(res["checked"])
+        self.assertEqual(res["channel"]["id"], "UC5YJI9-LqtowXULE0_wclvg")
+        self.assertEqual(res["channel"]["title"], "ShowIt")
+
+        # 2) 다른 채널(예: 구국열사)이면 즉시 중단
+        wrong_payload = json.dumps({
+            "items": [{
+                "id": "UC_WRONG_GUGUK_CHANNEL",
+                "snippet": {"title": "구국열사", "customUrl": "@guguk"},
+            }]
+        }).encode()
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(youtube_upload, "access_token", return_value="fake_tok"):
+                with mock.patch.object(
+                    youtube_upload.urllib.request,
+                    "urlopen",
+                    return_value=_FakeResp(wrong_payload),
+                ):
+                    with self.assertRaises(SystemExit) as ctx:
+                        make_timelapse.verify_showit_channel()
+        self.assertIn("CHANNEL_MISMATCH", str(ctx.exception))
+        self.assertIn("UC_WRONG_GUGUK_CHANNEL", str(ctx.exception))
+
+        # 3) channels.list 403 오류 시 무시하지 않고 즉시 중단
+        http_403 = urllib.error.HTTPError(
+            "https://www.googleapis.com/youtube/v3/channels",
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(b'{"error": {"errors": [{"reason": "insufficientPermissions"}]}}'),
+        )
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(youtube_upload, "access_token", return_value="fake_tok"):
+                with mock.patch.object(youtube_upload.urllib.request, "urlopen", side_effect=http_403):
+                    with self.assertRaises(SystemExit) as ctx:
+                        make_timelapse.verify_showit_channel()
+        self.assertIn("CHANNEL_CHECK_ERROR: 403 insufficientPermissions", str(ctx.exception))
+
+        # 4) 토큰 미설정 시 자동 dry-run으로 통과
+        with mock.patch.dict(os.environ, {}, clear=True):
+            res_missing = make_timelapse.verify_showit_channel()
+        self.assertFalse(res_missing["checked"])
+        self.assertEqual(res_missing["reason"], "missing_showit_credentials")
+
+    def test_make_timelapse_workflow_guards(self):
+        wf_path = os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "make-timelapse.yml")
+        self.assertTrue(os.path.isfile(wf_path))
+        with open(wf_path, encoding="utf-8") as f:
+            wf = f.read()
+        self.assertIn("workflow_dispatch:", wf)
+        self.assertNotIn("schedule:", wf)
+        self.assertNotIn("\n  push:", wf)
+        self.assertNotIn("\n  pull_request:", wf)
+        self.assertIn("drive_folder_id:", wf)
+        self.assertIn("job_file:", wf)
+        self.assertIn("jobs/timelapse/ep001.json", wf)
+        self.assertIn("clip_overrides:", wf)
+        self.assertIn("dry_run:", wf)
+        self.assertIn("--verify-showit-channel", wf)
+        # secrets는 SHOWIT_YT_REFRESH_TOKEN, YT_CLIENT_ID, YT_CLIENT_SECRET 3개만 허용
+        referenced_secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", wf))
+        self.assertEqual(
+            referenced_secrets,
+            {"SHOWIT_YT_REFRESH_TOKEN", "YT_CLIENT_ID", "YT_CLIENT_SECRET"},
+        )
+        self.assertNotIn("YT_REFRESH_TOKEN", wf.replace("SHOWIT_YT_REFRESH_TOKEN", ""))
+        self.assertNotIn("SHORTS_PUBLISH_APPROVED", wf)
+        self.assertNotIn("publishAt", wf)
 
     def test_make_timelapse_source_guards_privacy_and_no_paid_tts(self):
         path = os.path.join(os.path.dirname(__file__), "..", "scripts", "make_timelapse.py")
