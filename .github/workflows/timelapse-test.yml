@@ -1,0 +1,527 @@
+name: timelapse-test
+
+# 공개 구글 드라이브 폴더의 실제 타임랩스 클립 7개(clip_0~3, clip_4_v2->clip_4, clip_5~6)를 받아
+# make_timelapse.py --dry-run 으로 합치고 결과 MP4·캡처(0초·24초·끝·clip_4 2장)·줄별 음성 길이 표를 artifact로 저장 (업로드 없음)
+on:
+  push:
+    branches:
+      - feat/timelapse-real-clip-test
+  workflow_dispatch:
+    inputs:
+      folder_id:
+        description: "Google Drive public folder ID"
+        required: false
+        default: "1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
+      job_file:
+        description: "Job JSON path in repo"
+        required: false
+        default: "jobs/timelapse/ep001.json"
+      clip_4_source:
+        description: "Source filename in Drive folder to place in clip_4.mp4 slot"
+        required: false
+        default: "clip_4_v2.mp4"
+
+permissions:
+  contents: read
+
+jobs:
+  timelapse-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FOLDER_ID: ${{ inputs.folder_id || '1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA' }}
+      JOB_FILE: ${{ inputs.job_file || 'jobs/timelapse/ep001.json' }}
+      CLIP_4_SOURCE: ${{ inputs.clip_4_source || 'clip_4_v2.mp4' }}
+      RAW_DIR: /tmp/timelapse-raw
+      CLIP_DIR: /tmp/timelapse-clips
+      ARTIFACT_DIR: /tmp/timelapse-artifacts
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg, fonts, TTS, and gdown
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng > /dev/null
+          pip install -q --upgrade gdown edge-tts gTTS Pillow
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Download clips from public Google Drive folder (free, keyless)
+        run: |
+          set -euo pipefail
+          rm -rf "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
+          mkdir -p "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
+
+          echo "Downloading public Drive folder: $FOLDER_ID"
+          set +e
+          gdown --folder "https://drive.google.com/drive/folders/${FOLDER_ID}" -O "$RAW_DIR"
+          GDOWN_RC=$?
+          set -e
+          echo "gdown --folder exit code: $GDOWN_RC"
+
+          python3 - <<'PY'
+          import hashlib
+          import html
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import urllib.request
+
+          folder_id = os.environ["FOLDER_ID"]
+          clip_4_source = os.environ.get("CLIP_4_SOURCE", "clip_4_v2.mp4").strip() or "clip_4_v2.mp4"
+          raw_dir = os.environ["RAW_DIR"]
+          clip_dir = os.environ["CLIP_DIR"]
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+
+          slot_sources = [
+              (f"clip_{i}.mp4", clip_4_source if i == 4 else f"clip_{i}.mp4")
+              for i in range(7)
+          ]
+          required_sources = {src.lower() for _, src in slot_sources}
+
+          def scan_files(root):
+              found = []
+              for dirpath, _, filenames in os.walk(root):
+                  for fn in sorted(filenames):
+                      full = os.path.join(dirpath, fn)
+                      found.append((fn, full, os.path.getsize(full)))
+              return found
+
+          def sha256_prefix(path, length=12):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()[:length]
+
+          files = scan_files(raw_dir)
+          mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
+          present_nonempty = {fn.lower() for fn, _, sz in mp4s if sz > 0}
+          missing_sources = sorted(required_sources - present_nonempty)
+
+          # Fallback: scrape embeddedfolderview if any required clip (e.g. clip_4_v2.mp4) was not downloaded
+          fallback_notes = []
+          if missing_sources:
+              fallback_notes.append(f"missing after gdown --folder: {', '.join(missing_sources)}")
+              url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  body = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", errors="replace")
+                  entries = re.findall(
+                      r'href="https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)/view[^"]*"[^>]*>.*?<div class="flip-entry-title">([^<]+)</div>',
+                      body,
+                      flags=re.S,
+                  )
+                  mp4_entry_names = [html.unescape(rn).strip() for _, rn in entries if html.unescape(rn).strip().lower().endswith(".mp4")]
+                  fallback_notes.append(f"embeddedfolderview entries found: {len(entries)} (mp4s: {', '.join(mp4_entry_names)})")
+                  for fid, raw_name in entries:
+                      name = html.unescape(raw_name).strip()
+                      if name.lower() not in missing_sources:
+                          continue
+                      dest = os.path.join(raw_dir, name)
+                      p = subprocess.run(
+                          ["gdown", fid, "-O", dest],
+                          capture_output=True,
+                          text=True,
+                      )
+                      err_tail = (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else ""
+                      fallback_notes.append(f"fallback {name} ({fid}): rc={p.returncode} {err_tail}")
+              except Exception as exc:
+                  fallback_notes.append(f"embeddedfolderview fallback error: {type(exc).__name__}: {exc}")
+              files = scan_files(raw_dir)
+              mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
+
+          print("All downloaded files:")
+          for fn, full, sz in files:
+              print(f"  - {fn} ({sz:,} bytes) [{full}]")
+          for note in fallback_notes:
+              print(f"  [fallback] {note}")
+
+          by_lower = {}
+          all_mp4_details = []
+          for fn, full, sz in mp4s:
+              digest = sha256_prefix(full) if sz > 0 else None
+              all_mp4_details.append({"name": fn, "bytes": sz, "sha256_12": digest})
+              if fn.lower() not in by_lower and sz > 0:
+                  by_lower[fn.lower()] = (fn, full, sz, digest)
+
+          matched = []
+          missing = []
+          clip_probes = []
+          for target_name, source_name in slot_sources:
+              key = source_name.lower()
+              if key in by_lower:
+                  orig_name, full, sz, digest = by_lower[key]
+                  dest = os.path.join(clip_dir, target_name)
+                  shutil.copy2(full, dest)
+                  probe = {
+                      "name": target_name,
+                      "source_name": source_name,
+                      "orig_name": orig_name,
+                      "bytes": sz,
+                      "sha256_12": digest,
+                  }
+                  p = subprocess.run(
+                      [
+                          "ffprobe", "-v", "error", "-print_format", "json",
+                          "-show_format", "-show_streams", dest,
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if p.returncode == 0:
+                      data = json.loads(p.stdout)
+                      streams = data.get("streams", [])
+                      vs = next((s for s in streams if s.get("codec_type") == "video"), None)
+                      as_ = next((s for s in streams if s.get("codec_type") == "audio"), None)
+                      dur = (vs or {}).get("duration") or data.get("format", {}).get("duration")
+                      probe.update({
+                          "valid": vs is not None and dur is not None,
+                          "width": int(vs["width"]) if vs else None,
+                          "height": int(vs["height"]) if vs else None,
+                          "duration_sec": round(float(dur), 3) if dur is not None else None,
+                          "fps": (vs or {}).get("r_frame_rate"),
+                          "has_audio": as_ is not None,
+                      })
+                  else:
+                      probe["valid"] = False
+                      probe["error"] = p.stderr[-240:]
+                  matched.append(target_name)
+                  clip_probes.append(probe)
+              else:
+                  missing.append(f"{target_name} (source: {source_name})")
+
+          inventory = {
+              "folder_id": folder_id,
+              "clip_4_source": clip_4_source,
+              "total_files_downloaded": len(files),
+              "total_mp4_downloaded": len(mp4s),
+              "all_mp4_names": [fn for fn, _, _ in mp4s],
+              "all_mp4_details": all_mp4_details,
+              "slot_mapping": {t: s for t, s in slot_sources},
+              "matched_expected_clips": matched,
+              "missing_expected_clips": missing,
+              "clip_probes": clip_probes,
+              "fallback_notes": fallback_notes,
+          }
+          with open(os.path.join(artifact_dir, "clip_inventory.json"), "w", encoding="utf-8") as f:
+              json.dump(inventory, f, ensure_ascii=False, indent=2)
+
+          lines = [
+              f"# Clip Download Inventory (`{folder_id}`)",
+              "",
+              f"- Total files downloaded: **{len(files)}**",
+              f"- Total `.mp4` files downloaded: **{len(mp4s)}**",
+              f"- `clip_4.mp4` source: **`{clip_4_source}`**",
+              f"- Matched slots (`clip_0.mp4`~`clip_6.mp4`): **{len(matched)} / 7**",
+              f"- Missing: `{', '.join(missing) if missing else 'none'}`",
+              "",
+              "| Slot | Source | Size (MB) | SHA256 (12) | Resolution | Duration (s) | FPS | Audio | Valid |",
+              "|---|---|---:|---|---|---:|---|---|---|",
+          ]
+          for cp in clip_probes:
+              res = f"{cp.get('width')}x{cp.get('height')}" if cp.get("width") else "-"
+              lines.append(
+                  f"| `{cp['name']}` | `{cp['orig_name']}` | {cp['bytes']/1024/1024:.2f} | `{cp.get('sha256_12')}` | {res} | "
+                  f"{cp.get('duration_sec')} | {cp.get('fps')} | {cp.get('has_audio')} | {cp.get('valid')} |"
+              )
+          md = "\n".join(lines) + "\n"
+          with open(os.path.join(artifact_dir, "clip_inventory.md"), "w", encoding="utf-8") as f:
+              f.write(md)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(md + "\n")
+
+          invalid = [cp["name"] for cp in clip_probes if not cp.get("valid")]
+          if len(matched) != 7 or invalid:
+              print(
+                  f"ERROR: expected 7 valid clips (clip_4 source={clip_4_source}), "
+                  f"got matched={len(matched)}, missing={missing}, invalid={invalid}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+
+      - name: Stitch timelapse (--dry-run, no upload)
+        env:
+          DRY_RUN: "1"
+        run: |
+          set -euo pipefail
+          python3 scripts/make_timelapse.py "$CLIP_DIR" \
+            --job "$JOB_FILE" \
+            -o "$ARTIFACT_DIR/timelapse_ep001.mp4" \
+            --dry-run | tee /tmp/timelapse_run.log
+
+      - name: Extract captures (0s, 24s, end, clip_4 x2), narration duration table, and seam inspection sheets
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv
+          import json
+          import os
+          import subprocess
+          from PIL import Image, ImageDraw, ImageFont
+
+          clip_dir = os.environ["CLIP_DIR"]
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          clip_4_source = os.environ.get("CLIP_4_SOURCE", "clip_4_v2.mp4").strip() or "clip_4_v2.mp4"
+          mp4_path = os.path.join(artifact_dir, "timelapse_ep001.mp4")
+          insp_dir = os.path.join(artifact_dir, "inspection")
+          os.makedirs(insp_dir, exist_ok=True)
+
+          # 1. Parse TIMELAPSE_RESULT from make_timelapse.py output
+          result = None
+          with open("/tmp/timelapse_run.log", encoding="utf-8") as f:
+              for line in f:
+                  if line.startswith("TIMELAPSE_RESULT "):
+                      result = json.loads(line[len("TIMELAPSE_RESULT "):].strip())
+          if not result:
+              raise RuntimeError("TIMELAPSE_RESULT JSON line not found in make_timelapse.py output")
+
+          render = result["render"]
+          upload = result["upload"]
+          total_dur = float(render["duration_sec"])
+          segs = render.get("narration_segments", [])
+
+          # Confirm dryRun is True (never uploaded)
+          if not upload.get("dryRun"):
+              raise RuntimeError(f"Expected dryRun=True, got: {upload}")
+
+          # 2. Extract required captures: 0s, 24s, end, plus 2 captures inside clip_4 segment
+          def grab_frame(src, ts, out_png):
+              p = subprocess.run(
+                  [
+                      "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                      "-ss", f"{max(0.0, float(ts)):.3f}",
+                      "-i", src,
+                      "-frames:v", "1",
+                      out_png,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if p.returncode != 0 or not os.path.isfile(out_png):
+                  raise RuntimeError(f"Frame capture failed ({src} @ {ts:.3f}s): {p.stderr[-300:]}")
+
+          grab_frame(mp4_path, 0.0, os.path.join(artifact_dir, "capture_0s.png"))
+          grab_frame(mp4_path, min(24.0, max(0.0, total_dur - 0.2)), os.path.join(artifact_dir, "capture_24s.png"))
+          end_ts = max(0.0, total_dur - 0.15)
+          try:
+              grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
+          except RuntimeError:
+              end_ts = max(0.0, total_dur - 0.5)
+              grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
+
+          if len(segs) > 4:
+              w4_start = float(segs[4]["window_start_sec"])
+              w4_end = float(segs[4]["window_end_sec"])
+          else:
+              w4_start, w4_end = 30.90, min(total_dur - 0.2, 38.75)
+          clip4_t1 = round(min(max(w4_start + 0.5, w4_start + (w4_end - w4_start) * 0.35), max(0.0, total_dur - 0.5)), 2)
+          clip4_t2 = round(min(max(w4_start + 1.0, w4_end - 0.50), max(0.0, total_dur - 0.2)), 2)
+          grab_frame(mp4_path, clip4_t1, os.path.join(artifact_dir, "capture_clip4_1.png"))
+          grab_frame(mp4_path, clip4_t2, os.path.join(artifact_dir, "capture_clip4_2.png"))
+
+          result["captures"] = {
+              "capture_0s.png": 0.0,
+              "capture_24s.png": round(min(24.0, max(0.0, total_dur - 0.2)), 2),
+              "capture_end.png": round(end_ts, 2),
+              "capture_clip4_1.png": clip4_t1,
+              "capture_clip4_2.png": clip4_t2,
+          }
+          result["clip_4_source"] = clip_4_source
+          with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+
+          # 3. Write per-line narration duration table (Markdown + CSV)
+          md_lines = [
+              "# Timelapse Real-Clip Test Summary",
+              "",
+              f"- **Clip count**: {render['clip_count']} (`clip_4.mp4` <= `{clip_4_source}`)",
+              f"- **Total duration**: {render['duration_sec']}s",
+              f"- **Resolution**: {render['width']}x{render['height']}",
+              f"- **Has audio**: {render['has_audio']} (duck_db: {render['duck_db']})",
+              f"- **Crossfade / Loop**: crossfade={render['crossfade_sec']}s, loop={render['loop']} ({render['loop_mode']}, {render['loop_fade_sec']}s), speed_factor={render['speed_factor']}",
+              f"- **TTS engine / voice**: {', '.join(render.get('tts_engines', []))} / {', '.join(render.get('tts_voices', []))}",
+              f"- **Captures**: `capture_0s.png` (0.0s), `capture_24s.png` (24.0s), `capture_end.png` ({end_ts:.2f}s), `capture_clip4_1.png` ({clip4_t1:.2f}s), `capture_clip4_2.png` ({clip4_t2:.2f}s)",
+              f"- **Upload**: dryRun={upload.get('dryRun')} ({upload.get('reason')})",
+              "",
+              "## Per-Line Narration Duration Table (줄별 음성 길이 표)",
+              "",
+              "| # | Clip | Window (s) | Voice Start~End (s) | Raw TTS (s) | Fitted (s) | Speed | Clamped / Truncated | Engine / Voice | Text |",
+              "|---:|---|---|---|---:|---:|---:|---|---|---|",
+          ]
+          csv_rows = []
+          for seg in segs:
+              idx = seg["index"]
+              row = {
+                  "line": idx + 1,
+                  "clip": f"clip_{idx}.mp4",
+                  "window_start_sec": seg["window_start_sec"],
+                  "window_end_sec": seg["window_end_sec"],
+                  "start_sec": seg["start_sec"],
+                  "end_sec": seg["end_sec"],
+                  "raw_duration_sec": seg["raw_duration_sec"],
+                  "duration_sec": seg["duration_sec"],
+                  "speed_factor": seg["speed_factor"],
+                  "clamped_at_max_speed": seg["clamped_at_max_speed"],
+                  "truncated": seg["truncated"],
+                  "engine": seg["engine"],
+                  "voice": seg["voice"],
+                  "text": seg["text"],
+              }
+              csv_rows.append(row)
+              md_lines.append(
+                  f"| {idx + 1} | `clip_{idx}.mp4` | {seg['window_start_sec']:.2f}~{seg['window_end_sec']:.2f} | "
+                  f"{seg['start_sec']:.2f}~{seg['end_sec']:.2f} | {seg['raw_duration_sec']:.3f} | "
+                  f"{seg['duration_sec']:.3f} | {seg['speed_factor']:.3f}x | "
+                  f"{seg['clamped_at_max_speed']} / {seg['truncated']} | "
+                  f"{seg['engine']} ({seg['voice']}) | {seg['text']} |"
+              )
+          table_md = "\n".join(md_lines) + "\n"
+          with open(os.path.join(artifact_dir, "narration_durations.md"), "w", encoding="utf-8") as f:
+              f.write(table_md)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(table_md + "\n")
+
+          if csv_rows:
+              with open(os.path.join(artifact_dir, "narration_durations.csv"), "w", encoding="utf-8", newline="") as f:
+                  writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
+                  writer.writeheader()
+                  writer.writerows(csv_rows)
+
+          # 4. Build visual inspection images for tripod alignment & clip seams
+          with open(os.path.join(artifact_dir, "clip_inventory.json"), encoding="utf-8") as f:
+              inv = json.load(f)
+          probes = {p["name"]: p for p in inv["clip_probes"]}
+
+          try:
+              font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
+          except Exception:
+              font = ImageFont.load_default()
+
+          # Extract start/mid/end frames of each raw clip (normalized to 9:16 aspect crop matching make_timelapse)
+          raw_frames = {}
+          for i in range(7):
+              cname = f"clip_{i}.mp4"
+              cpath = os.path.join(clip_dir, cname)
+              dur = float(probes[cname]["duration_sec"] or 8.0)
+              pts = {
+                  "start": min(0.15, max(0.0, dur * 0.05)),
+                  "mid": dur * 0.5,
+                  "end": max(0.0, dur - 0.15),
+              }
+              raw_frames[i] = {}
+              for label, ts in pts.items():
+                  out_p = os.path.join(insp_dir, f"raw_clip_{i}_{label}.png")
+                  grab_frame(cpath, ts, out_p)
+                  raw_frames[i][label] = out_p
+
+          # Contact sheet: 7 rows (clip_0..6) x 3 cols (start, mid, end) with subtle alignment gridlines
+          tile_w, tile_h = 300, 533
+          hdr_h = 36
+          sheet_w = tile_w * 3
+          sheet_h = (tile_h + hdr_h) * 7
+          sheet = Image.new("RGB", (sheet_w, sheet_h), (20, 20, 20))
+          draw = ImageDraw.Draw(sheet)
+
+          for i in range(7):
+              for col_idx, label in enumerate(["start", "mid", "end"]):
+                  im = Image.open(raw_frames[i][label]).convert("RGB").resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+                  x0 = col_idx * tile_w
+                  y0 = i * (tile_h + hdr_h)
+                  draw.rectangle([x0, y0, x0 + tile_w, y0 + hdr_h], fill=(35, 35, 35))
+                  draw.text((x0 + 10, y0 + 6), f"clip_{i} {label}", fill=(255, 255, 255), font=font)
+                  sheet.paste(im, (x0, y0 + hdr_h))
+                  # Subtle 3x3 alignment grid on each tile to check tripod shift
+                  for frac in (1 / 3, 0.5, 2 / 3):
+                      gx = int(x0 + tile_w * frac)
+                      gy = int(y0 + hdr_h + tile_h * frac)
+                      draw.line([(gx, y0 + hdr_h), (gx, y0 + hdr_h + tile_h)], fill=(0, 255, 255), width=1)
+                      draw.line([(x0, gy), (x0 + tile_w, gy)], fill=(0, 255, 255), width=1)
+          sheet.save(os.path.join(insp_dir, "clips_grid_aligned.png"))
+
+          # Seam strips: clip_i end | stitched seam | clip_{i+1} start (plus loop seam 6->0)
+          seam_pairs = [(i, i + 1) for i in range(6)] + [(6, 0)]
+          s_w, s_h = 420, 746
+          for a, b in seam_pairs:
+              if b > a and b < len(segs):
+                  seam_t = float(segs[b]["window_start_sec"])
+              elif a == 6 and b == 0:
+                  seam_t = max(0.0, total_dur - 0.25)
+              else:
+                  seam_t = min(total_dur - 0.1, (a + 1) * 7.85)
+              stitched_seam_p = os.path.join(insp_dir, f"stitched_seam_{a}_{b}.png")
+              grab_frame(mp4_path, seam_t, stitched_seam_p)
+
+              strip = Image.new("RGB", (s_w * 3, s_h + hdr_h), (20, 20, 20))
+              sdraw = ImageDraw.Draw(strip)
+              panels = [
+                  (f"clip_{a} END", raw_frames[a]["end"]),
+                  (f"STITCHED @{seam_t:.2f}s", stitched_seam_p),
+                  (f"clip_{b} START", raw_frames[b]["start"]),
+              ]
+              for col_idx, (title, path) in enumerate(panels):
+                  im = Image.open(path).convert("RGB").resize((s_w, s_h), Image.Resampling.LANCZOS)
+                  x0 = col_idx * s_w
+                  sdraw.rectangle([x0, 0, x0 + s_w, hdr_h], fill=(35, 35, 35))
+                  sdraw.text((x0 + 10, 6), title, fill=(255, 255, 0), font=font)
+                  strip.paste(im, (x0, hdr_h))
+                  # Horizontal & vertical reference lines for tripod check
+                  for frac in (0.25, 0.5, 0.75):
+                      gy = int(hdr_h + s_h * frac)
+                      gx = int(x0 + s_w * frac)
+                      sdraw.line([(x0, gy), (x0 + s_w, gy)], fill=(0, 255, 255), width=1)
+                      sdraw.line([(gx, hdr_h), (gx, hdr_h + s_h)], fill=(0, 255, 255), width=1)
+              tag = "seam_6_0_loop" if (a == 6 and b == 0) else f"seam_{a}_{b}"
+              strip.save(os.path.join(insp_dir, f"{tag}.png"))
+
+          # Detailed 8-frame timeline of clip_4 (from clip_4_v2.mp4) to inspect mid-clip motion & crane exit at end
+          c4_path = os.path.join(clip_dir, "clip_4.mp4")
+          c4_dur = float(probes["clip_4.mp4"]["duration_sec"] or 8.0)
+          c4_pts = [
+              0.10,
+              min(1.20, max(0.10, c4_dur * 0.15)),
+              min(2.40, max(0.20, c4_dur * 0.30)),
+              min(3.60, max(0.30, c4_dur * 0.45)),
+              min(4.80, max(0.40, c4_dur * 0.60)),
+              min(6.00, max(0.50, c4_dur * 0.75)),
+              min(7.00, max(0.60, c4_dur * 0.88)),
+              max(0.0, c4_dur - 0.15),
+          ]
+          tl_w, tl_h = 300, 533
+          tl_sheet = Image.new("RGB", (tl_w * 4, (tl_h + hdr_h) * 2), (20, 20, 20))
+          tl_draw = ImageDraw.Draw(tl_sheet)
+          for idx, ts in enumerate(c4_pts):
+              tmp_p = os.path.join(insp_dir, f"clip4_tl_{idx}.png")
+              grab_frame(c4_path, ts, tmp_p)
+              im = Image.open(tmp_p).convert("RGB").resize((tl_w, tl_h), Image.Resampling.LANCZOS)
+              col = idx % 4
+              row = idx // 4
+              x0 = col * tl_w
+              y0 = row * (tl_h + hdr_h)
+              tl_draw.rectangle([x0, y0, x0 + tl_w, y0 + hdr_h], fill=(35, 35, 35))
+              tl_draw.text((x0 + 10, y0 + 6), f"clip_4 @{ts:.2f}s", fill=(255, 255, 0), font=font)
+              tl_sheet.paste(im, (x0, y0 + hdr_h))
+          tl_sheet.save(os.path.join(insp_dir, "clip_4_timeline.png"))
+
+          # Remove individual intermediate raw_clip_*, stitched_seam_*, and clip4_tl_* pngs to keep artifact clean
+          for fn in list(os.listdir(insp_dir)):
+              if fn.startswith("raw_clip_") or fn.startswith("stitched_seam_") or fn.startswith("clip4_tl_"):
+                  os.remove(os.path.join(insp_dir, fn))
+
+          print("Generated artifacts:", sorted(os.listdir(artifact_dir)))
+          print("Generated inspection sheets:", sorted(os.listdir(insp_dir)))
+          PY
+
+      - name: Upload timelapse test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: timelapse-real-clip-test
+          path: /tmp/timelapse-artifacts
+          if-no-files-found: warn
+          retention-days: 7
