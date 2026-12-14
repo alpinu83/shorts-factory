@@ -30,7 +30,6 @@ jobs:
       RAW_DIR: /tmp/timelapse-raw
       CLIP_DIR: /tmp/timelapse-clips
       ARTIFACT_DIR: /tmp/timelapse-artifacts
-      DRY_RUN: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -208,6 +207,8 @@ jobs:
           PY
 
       - name: Stitch timelapse (--dry-run, no upload)
+        env:
+          DRY_RUN: "1"
         run: |
           set -euo pipefail
           python3 scripts/make_timelapse.py "$CLIP_DIR" \
