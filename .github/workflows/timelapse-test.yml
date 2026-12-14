@@ -50,7 +50,7 @@ jobs:
 
           echo "Downloading public Drive folder: $FOLDER_ID"
           set +e
-          gdown --folder "https://drive.google.com/drive/folders/${FOLDER_ID}" -O "$RAW_DIR" --remaining-ok
+          gdown --folder "https://drive.google.com/drive/folders/${FOLDER_ID}" -O "$RAW_DIR"
           GDOWN_RC=$?
           set -e
           echo "gdown --folder exit code: $GDOWN_RC"
@@ -103,11 +103,12 @@ jobs:
                           continue
                       dest = os.path.join(raw_dir, name)
                       p = subprocess.run(
-                          ["gdown", "--id", fid, "-O", dest],
+                          ["gdown", fid, "-O", dest],
                           capture_output=True,
                           text=True,
                       )
-                      fallback_notes.append(f"fallback {name} ({fid}): rc={p.returncode}")
+                      err_tail = (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else ""
+                      fallback_notes.append(f"fallback {name} ({fid}): rc={p.returncode} {err_tail}")
               except Exception as exc:
                   fallback_notes.append(f"embeddedfolderview fallback error: {type(exc).__name__}: {exc}")
               files = scan_files(raw_dir)
