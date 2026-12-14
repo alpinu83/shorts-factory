@@ -1,0 +1,440 @@
+name: make-timelapse
+
+# 공개 Google Drive 폴더에서 타임랩스 클립 7개(clip_0~6.mp4 + 선택 clip_overrides)를 받아
+# make_timelapse.py로 합친 뒤 ShowIt(@ShowIt-p3f) 채널에 비공개(private) 업로드 (dry_run=true 또는 토큰 미설정 시 dry-run)
+on:
+  push:
+    branches:
+      - feat/timelapse-upload
+  workflow_dispatch:
+    inputs:
+      drive_folder_id:
+        description: "Google Drive public folder ID containing clip_0~6.mp4"
+        required: true
+        type: string
+        default: "1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
+      job_file:
+        description: "Job JSON path in repo"
+        required: false
+        type: string
+        default: "jobs/timelapse/ep001.json"
+      clip_overrides:
+        description: 'Optional slot overrides, comma-separated (e.g. "clip_4=clip_4_v2.mp4")'
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Dry-run mode (default true: verify channel and render without uploading)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: make-timelapse
+  cancel-in-progress: false
+
+jobs:
+  make-timelapse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id || '1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA' }}
+      JOB_FILE: ${{ inputs.job_file || 'jobs/timelapse/ep001.json' }}
+      CLIP_OVERRIDES: ${{ github.event_name == 'workflow_dispatch' && inputs.clip_overrides || 'clip_4=clip_4_v2.mp4' }}
+      RAW_DIR: /tmp/timelapse-raw
+      CLIP_DIR: /tmp/timelapse-clips
+      ARTIFACT_DIR: /tmp/timelapse-artifacts
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg, fonts, TTS, and gdown
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng > /dev/null
+          pip install -q --upgrade gdown edge-tts gTTS
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify ShowIt channel (channels.list mine=true)
+        env:
+          SHOWIT_YT_REFRESH_TOKEN: ${{ secrets.SHOWIT_YT_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          python3 scripts/make_timelapse.py --verify-showit-channel | tee /tmp/channel_check.log
+          python3 - <<'PY'
+          import json
+          import os
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if not summary_path:
+              raise SystemExit(0)
+          res = None
+          with open("/tmp/channel_check.log", encoding="utf-8") as f:
+              for line in f:
+                  if line.startswith("SHOWIT_CHANNEL_CHECK "):
+                      res = json.loads(line[len("SHOWIT_CHANNEL_CHECK "):].strip())
+          if not res:
+              raise SystemExit(0)
+          lines = ["## ShowIt Channel Check", ""]
+          if res.get("checked"):
+              ch = res.get("channel") or {}
+              lines.append(f"- **Status**: Verified (`ShowIt` match)")
+              lines.append(f"- **Channel Title**: `{ch.get('title')}`")
+              lines.append(f"- **Channel Handle**: `{ch.get('handle')}`")
+              lines.append(f"- **Channel ID**: `{ch.get('id')}`")
+          else:
+              lines.append(f"- **Status**: Skipped (`{res.get('reason')}` → automatic dry-run)")
+          with open(summary_path, "a", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n\n")
+          PY
+
+      - name: Download clips from public Google Drive folder (free, keyless)
+        run: |
+          set -euo pipefail
+          rm -rf "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
+          mkdir -p "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
+
+          if [ -z "${DRIVE_FOLDER_ID:-}" ]; then
+            echo "ERROR: drive_folder_id input is required." >&2
+            exit 1
+          fi
+
+          echo "Downloading public Drive folder: $DRIVE_FOLDER_ID"
+          set +e
+          gdown --folder "https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}" -O "$RAW_DIR"
+          GDOWN_RC=$?
+          set -e
+          echo "gdown --folder exit code: $GDOWN_RC"
+
+          python3 - <<'PY'
+          import hashlib
+          import html
+          import json
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import urllib.request
+
+          sys.path.insert(0, "scripts")
+          import make_timelapse
+
+          folder_id = os.environ["DRIVE_FOLDER_ID"].strip()
+          clip_overrides_raw = os.environ.get("CLIP_OVERRIDES", "").strip()
+          overrides = make_timelapse.parse_clip_overrides(clip_overrides_raw)
+          raw_dir = os.environ["RAW_DIR"]
+          clip_dir = os.environ["CLIP_DIR"]
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+
+          slot_sources = [
+              (f"clip_{i}.mp4", overrides.get(f"clip_{i}.mp4", f"clip_{i}.mp4"))
+              for i in range(make_timelapse.CLIP_COUNT)
+          ]
+          required_sources = {src.lower() for _, src in slot_sources}
+
+          def scan_files(root):
+              found = []
+              for dirpath, _, filenames in os.walk(root):
+                  for fn in sorted(filenames):
+                      full = os.path.join(dirpath, fn)
+                      found.append((fn, full, os.path.getsize(full)))
+              return found
+
+          def sha256_prefix(path, length=12):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()[:length]
+
+          files = scan_files(raw_dir)
+          mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
+          present_nonempty = {fn.lower() for fn, _, sz in mp4s if sz > 0}
+          missing_sources = sorted(required_sources - present_nonempty)
+
+          # Fallback: scrape embeddedfolderview if any required clip was not downloaded by gdown --folder
+          fallback_notes = []
+          if missing_sources:
+              fallback_notes.append(f"missing after gdown --folder: {', '.join(missing_sources)}")
+              url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  body = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", errors="replace")
+                  entries = re.findall(
+                      r'href="https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)/view[^"]*"[^>]*>.*?<div class="flip-entry-title">([^<]+)</div>',
+                      body,
+                      flags=re.S,
+                  )
+                  mp4_entry_names = [
+                      html.unescape(rn).strip()
+                      for _, rn in entries
+                      if html.unescape(rn).strip().lower().endswith(".mp4")
+                  ]
+                  fallback_notes.append(
+                      f"embeddedfolderview entries found: {len(entries)} (mp4s: {', '.join(mp4_entry_names)})"
+                  )
+                  for fid, raw_name in entries:
+                      name = html.unescape(raw_name).strip()
+                      if name.lower() not in missing_sources:
+                          continue
+                      dest = os.path.join(raw_dir, name)
+                      p = subprocess.run(
+                          ["gdown", fid, "-O", dest],
+                          capture_output=True,
+                          text=True,
+                      )
+                      err_tail = (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else ""
+                      fallback_notes.append(f"fallback {name} ({fid}): rc={p.returncode} {err_tail}")
+              except Exception as exc:
+                  fallback_notes.append(f"embeddedfolderview fallback error: {type(exc).__name__}: {exc}")
+              files = scan_files(raw_dir)
+              mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
+
+          print("All downloaded files:")
+          for fn, full, sz in files:
+              print(f"  - {fn} ({sz:,} bytes) [{full}]")
+          for note in fallback_notes:
+              print(f"  [fallback] {note}")
+
+          by_lower = {}
+          all_mp4_details = []
+          for fn, full, sz in mp4s:
+              digest = sha256_prefix(full) if sz > 0 else None
+              all_mp4_details.append({"name": fn, "bytes": sz, "sha256_12": digest})
+              if fn.lower() not in by_lower and sz > 0:
+                  by_lower[fn.lower()] = (fn, full, sz, digest)
+
+          matched = []
+          missing = []
+          clip_probes = []
+          for target_name, source_name in slot_sources:
+              key = source_name.lower()
+              if key in by_lower:
+                  orig_name, full, sz, digest = by_lower[key]
+                  dest = os.path.join(clip_dir, target_name)
+                  shutil.copy2(full, dest)
+                  probe = {
+                      "name": target_name,
+                      "source_name": source_name,
+                      "orig_name": orig_name,
+                      "bytes": sz,
+                      "sha256_12": digest,
+                  }
+                  p = subprocess.run(
+                      [
+                          "ffprobe", "-v", "error", "-print_format", "json",
+                          "-show_format", "-show_streams", dest,
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if p.returncode == 0:
+                      data = json.loads(p.stdout)
+                      streams = data.get("streams", [])
+                      vs = next((s for s in streams if s.get("codec_type") == "video"), None)
+                      as_ = next((s for s in streams if s.get("codec_type") == "audio"), None)
+                      dur = (vs or {}).get("duration") or data.get("format", {}).get("duration")
+                      probe.update({
+                          "valid": vs is not None and dur is not None,
+                          "width": int(vs["width"]) if vs else None,
+                          "height": int(vs["height"]) if vs else None,
+                          "duration_sec": round(float(dur), 3) if dur is not None else None,
+                          "fps": (vs or {}).get("r_frame_rate"),
+                          "has_audio": as_ is not None,
+                      })
+                  else:
+                      probe["valid"] = False
+                      probe["error"] = p.stderr[-240:]
+                  matched.append(target_name)
+                  clip_probes.append(probe)
+              else:
+                  missing.append(f"{target_name} (source: {source_name})")
+
+          inventory = {
+              "folder_id": folder_id,
+              "clip_overrides": overrides,
+              "total_files_downloaded": len(files),
+              "total_mp4_downloaded": len(mp4s),
+              "all_mp4_names": [fn for fn, _, _ in mp4s],
+              "all_mp4_details": all_mp4_details,
+              "slot_mapping": {t: s for t, s in slot_sources},
+              "matched_expected_clips": matched,
+              "missing_expected_clips": missing,
+              "clip_probes": clip_probes,
+              "fallback_notes": fallback_notes,
+          }
+          with open(os.path.join(artifact_dir, "clip_inventory.json"), "w", encoding="utf-8") as f:
+              json.dump(inventory, f, ensure_ascii=False, indent=2)
+
+          override_desc = ", ".join(f"{k}={v}" for k, v in sorted(overrides.items())) if overrides else "none"
+          lines = [
+              f"## Clip Download Inventory (`{folder_id}`)",
+              "",
+              f"- Clip overrides: `{override_desc}`",
+              f"- Matched slots (`clip_0.mp4`~`clip_6.mp4`): **{len(matched)} / {make_timelapse.CLIP_COUNT}**",
+              f"- Missing: `{', '.join(missing) if missing else 'none'}`",
+              "",
+              "| Slot | Source | Size (MB) | SHA256 (12) | Resolution | Duration (s) | FPS | Audio | Valid |",
+              "|---|---|---:|---|---|---:|---|---|---|",
+          ]
+          for cp in clip_probes:
+              res = f"{cp.get('width')}x{cp.get('height')}" if cp.get("width") else "-"
+              lines.append(
+                  f"| `{cp['name']}` | `{cp['orig_name']}` | {cp['bytes']/1024/1024:.2f} | `{cp.get('sha256_12')}` | {res} | "
+                  f"{cp.get('duration_sec')} | {cp.get('fps')} | {cp.get('has_audio')} | {cp.get('valid')} |"
+              )
+          md = "\n".join(lines) + "\n"
+          with open(os.path.join(artifact_dir, "clip_inventory.md"), "w", encoding="utf-8") as f:
+              f.write(md)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(md + "\n")
+
+          invalid = [cp["name"] for cp in clip_probes if not cp.get("valid")]
+          if len(matched) != make_timelapse.CLIP_COUNT or invalid:
+              print(
+                  f"ERROR: expected {make_timelapse.CLIP_COUNT} valid clips, "
+                  f"got matched={len(matched)}, missing={missing}, invalid={invalid}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+
+      - name: Stitch timelapse and upload to ShowIt (private, or dry-run)
+        env:
+          SHOWIT_YT_REFRESH_TOKEN: ${{ secrets.SHOWIT_YT_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          SAFE_JOB_ID=$(python3 - <<'PY'
+          import json, os, re
+          job_file = os.environ["JOB_FILE"]
+          with open(job_file, encoding="utf-8") as f:
+              raw = json.load(f)
+          jid = str(raw.get("id") or os.path.splitext(os.path.basename(job_file))[0])
+          print(re.sub(r"[^A-Za-z0-9._-]+", "_", jid).strip("_") or "timelapse")
+          PY
+          )
+          OUT_MP4="$ARTIFACT_DIR/timelapse_${SAFE_JOB_ID}.mp4"
+          echo "OUT_MP4=$OUT_MP4" >> "$GITHUB_ENV"
+
+          EXTRA_ARGS=()
+          if [ "${DRY_RUN_INPUT:-true}" = "false" ]; then
+            echo "Upload mode: PRIVATE upload to ShowIt (auto dry-run if token missing)"
+          else
+            echo "Upload mode: DRY-RUN (dry_run=${DRY_RUN_INPUT:-true}, upload skipped)"
+            EXTRA_ARGS+=(--dry-run)
+          fi
+
+          python3 scripts/make_timelapse.py "$CLIP_DIR" \
+            --job "$JOB_FILE" \
+            -o "$OUT_MP4" \
+            --preview-dir "$ARTIFACT_DIR/previews" \
+            "${EXTRA_ARGS[@]}" | tee /tmp/timelapse_run.log
+
+      - name: Extract captures and write summary
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          mp4_path = os.environ["OUT_MP4"]
+          dry_run_input = os.environ.get("DRY_RUN_INPUT", "true") or "true"
+
+          result = None
+          with open("/tmp/timelapse_run.log", encoding="utf-8") as f:
+              for line in f:
+                  if line.startswith("TIMELAPSE_RESULT "):
+                      result = json.loads(line[len("TIMELAPSE_RESULT "):].strip())
+          if not result:
+              raise RuntimeError("TIMELAPSE_RESULT JSON line not found in make_timelapse.py output")
+
+          render = result["render"]
+          upload = result["upload"]
+          total_dur = float(render["duration_sec"])
+
+          # Safety assertions: dry_run=true must never upload; real upload must be private on ShowIt
+          if dry_run_input != "false" and not upload.get("dryRun"):
+              raise RuntimeError(f"Expected dryRun=True when dry_run!=false, got: {upload}")
+          if not upload.get("dryRun"):
+              if upload.get("privacy") != "private":
+                  raise RuntimeError(f"Privacy guard violation: expected private, got {upload.get('privacy')}")
+              if upload.get("channelId") and upload.get("channelId") != "UC5YJI9-LqtowXULE0_wclvg":
+                  raise RuntimeError(f"Channel mismatch after upload: {upload.get('channelId')}")
+
+          def grab_frame(src, ts, out_png):
+              p = subprocess.run(
+                  [
+                      "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                      "-ss", f"{max(0.0, float(ts)):.3f}",
+                      "-i", src,
+                      "-frames:v", "1",
+                      out_png,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if p.returncode != 0 or not os.path.isfile(out_png):
+                  raise RuntimeError(f"Frame capture failed ({src} @ {ts:.3f}s): {p.stderr[-300:]}")
+
+          t24 = round(min(24.0, max(0.0, total_dur - 0.2)), 2)
+          end_ts = round(max(0.0, total_dur - 0.15), 2)
+          grab_frame(mp4_path, 0.0, os.path.join(artifact_dir, "capture_0s.png"))
+          grab_frame(mp4_path, t24, os.path.join(artifact_dir, "capture_24s.png"))
+          try:
+              grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
+          except RuntimeError:
+              end_ts = round(max(0.0, total_dur - 0.5), 2)
+              grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
+
+          result["captures"] = {
+              "capture_0s.png": 0.0,
+              "capture_24s.png": t24,
+              "capture_end.png": end_ts,
+          }
+          with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+
+          upload_line = (
+              f"dryRun=True (`{upload.get('reason')}`)"
+              if upload.get("dryRun")
+              else f"Uploaded private: {upload.get('url')} (privacy=`{upload.get('privacy')}`, channelId=`{upload.get('channelId')}`)"
+          )
+          md_lines = [
+              "## Timelapse Render & Upload Summary",
+              "",
+              f"- **Job**: `{result['job']['id']}` — {result['job']['title']}",
+              f"- **Output**: `{os.path.basename(mp4_path)}` ({render['width']}x{render['height']}, {render['duration_sec']}s)",
+              f"- **Audio / Narration / Subtitles**: audio={render['has_audio']}, narration={render['has_narration']}, subtitles={render['has_subtitles']} (duck={render['duck_db']}dB)",
+              f"- **Upload**: {upload_line}",
+              f"- **Captures**: `capture_0s.png` (0.0s), `capture_24s.png` ({t24}s), `capture_end.png` ({end_ts}s) + `previews/preview_1~3.png`",
+          ]
+          md = "\n".join(md_lines) + "\n"
+          with open(os.path.join(artifact_dir, "summary.md"), "w", encoding="utf-8") as f:
+              f.write(md)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(md + "\n")
+          print("Artifacts ready:", sorted(os.listdir(artifact_dir)))
+          PY
+
+      - name: Upload timelapse artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: make-timelapse-${{ github.run_id }}
+          path: /tmp/timelapse-artifacts
+          if-no-files-found: warn
+          retention-days: 7
