@@ -1,24 +1,21 @@
 {
   "id": "ep001",
-  "title": "Carving an Arctic Ice Cliff Base in 60 Seconds",
-  "description": "Concept timelapse of engineers carving a futuristic outpost directly into a sheer Arctic ice cliff.",
+  "title": "Building a Research Station Inside an Arctic Ice Cliff | AI Concept Timelapse",
+  "description": "AI-generated concept timelapse. Not a real construction project.\n\nWhy build on legs? A heated building sitting directly on ice slowly melts what holds it up, and snow piles up against it. Raising it lets wind carry snow underneath and keeps the heat away from the ice. Modules are built off-site so the outdoor work fits a short summer window.",
   "hashtags": [
     "#timelapse",
-    "#arctic",
-    "#megastructure",
-    "#architecture",
-    "#aiart",
+    "#engineering",
+    "#AIvideo",
     "#Shorts"
   ],
-  "narration_note": "PLACEHOLDER_PENDING_DOC_TIMELAPSE_EP001: Replace these 7 lines verbatim with company doc timelapse-ep001 '영어 내레이션' before rendering final clips.",
   "narration": [
-    "Survey crews anchor to a sheer Arctic ice cliff before the first cut begins.",
-    "Thermal borers carve deep entry tunnels straight into the frozen blue wall.",
-    "Reinforced titanium ribs lock into the glacier to hold back tons of shifting ice.",
-    "Heated habitat modules slide inside the cliffside, sealing out sub-zero storms.",
-    "Panoramic thermal glass panels ignite across the face of the frozen fortress.",
-    "Vertical wind turbines and solar arrays crown the ridge to power the outpost.",
-    "By polar night, an impossible Arctic research base glows inside the glacier."
+    "How do you build a research station where the wind can bury a house overnight? You dig into the cliff.",
+    "Crews cut a pocket into the ice wall, a shield from the worst storms.",
+    "But they don't build on the ice. Steel legs go straight down into the rock.",
+    "Why the gap? A warm building on ice melts its own foundation. Raised up, the wind blows snow underneath instead of piling it up.",
+    "The rooms arrive as ready-made modules, because the building season here is short.",
+    "Panels, windows, wind turbines. Then the lights come on.",
+    "A home for scientists, tucked inside the ice. Would you spend a winter here?"
   ],
   "voice": "en-US-AndrewNeural",
   "duck_db": -12.0,

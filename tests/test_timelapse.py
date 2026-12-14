@@ -183,11 +183,21 @@ class TimelapseUnitTest(unittest.TestCase):
     def test_ep001_job_file_valid_with_7_narration_lines(self):
         ep001_path = os.path.join(os.path.dirname(__file__), "..", "jobs", "timelapse", "ep001.json")
         self.assertTrue(os.path.isfile(ep001_path))
+        with open(ep001_path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertNotIn("narration_note", raw)
         loaded = make_timelapse.load_job(os.path.dirname(ep001_path), job_path=ep001_path)
         self.assertEqual(loaded["id"], "ep001")
+        self.assertIn("AI Concept Timelapse", loaded["title"])
+        self.assertTrue(loaded["description"].startswith(make_timelapse.AI_DISCLAIMER_LINE))
+        self.assertEqual(loaded["hashtags"], ["#timelapse", "#engineering", "#AIvideo", "#Shorts"])
         self.assertEqual(len(loaded["narration"]), 7)
         for line in loaded["narration"]:
             self.assertTrue(line.strip())
+            wrapped = make_timelapse.wrap_subtitle_lines(line, max_chars=loaded["subtitle_max_chars"])
+            self.assertGreaterEqual(len(wrapped), 1)
+            for seg in wrapped:
+                self.assertLessEqual(len(seg), loaded["subtitle_max_chars"])
 
     def test_wrap_subtitle_lines_respects_32_chars_and_balances(self):
         short = "Ice cliff anchors are set."

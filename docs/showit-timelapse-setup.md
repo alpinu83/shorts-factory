@@ -87,9 +87,9 @@ my-timelapse-01/
 ```json
 {
   "id": "ep001",
-  "title": "Carving an Arctic Ice Cliff Base in 60 Seconds",
-  "description": "Concept timelapse of engineers carving a futuristic outpost directly into a sheer Arctic ice cliff.",
-  "hashtags": ["#timelapse", "#arctic", "#megastructure", "#architecture", "#Shorts"],
+  "title": "Building a Research Station Inside an Arctic Ice Cliff | AI Concept Timelapse",
+  "description": "AI-generated concept timelapse. Not a real construction project.\n\nWhy build on legs? ...",
+  "hashtags": ["#timelapse", "#engineering", "#AIvideo", "#Shorts"],
   "narration": [
     "Line 1 for clip_0 (0-8s).",
     "Line 2 for clip_1 (8-16s).",
