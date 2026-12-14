@@ -1,7 +1,7 @@
 name: timelapse-test
 
-# 공개 구글 드라이브 폴더의 실제 타임랩스 클립(clip_0.mp4~clip_6.mp4) 7개를 받아
-# make_timelapse.py --dry-run 으로 합치고 결과 MP4·캡처 3장·줄별 음성 길이 표를 artifact로 저장 (업로드 없음)
+# 공개 구글 드라이브 폴더의 실제 타임랩스 클립 7개(clip_0~3, clip_4_v2->clip_4, clip_5~6)를 받아
+# make_timelapse.py --dry-run 으로 합치고 결과 MP4·캡처(0초·24초·끝·clip_4 2장)·줄별 음성 길이 표를 artifact로 저장 (업로드 없음)
 on:
   push:
     branches:
@@ -9,13 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       folder_id:
-        description: "Google Drive public folder ID (clip_0.mp4~clip_6.mp4)"
+        description: "Google Drive public folder ID"
         required: false
         default: "1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
       job_file:
         description: "Job JSON path in repo"
         required: false
         default: "jobs/timelapse/ep001.json"
+      clip_4_source:
+        description: "Source filename in Drive folder to place in clip_4.mp4 slot"
+        required: false
+        default: "clip_4_v2.mp4"
 
 permissions:
   contents: read
@@ -27,6 +31,7 @@ jobs:
     env:
       FOLDER_ID: ${{ inputs.folder_id || '1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA' }}
       JOB_FILE: ${{ inputs.job_file || 'jobs/timelapse/ep001.json' }}
+      CLIP_4_SOURCE: ${{ inputs.clip_4_source || 'clip_4_v2.mp4' }}
       RAW_DIR: /tmp/timelapse-raw
       CLIP_DIR: /tmp/timelapse-clips
       ARTIFACT_DIR: /tmp/timelapse-artifacts
@@ -56,6 +61,7 @@ jobs:
           echo "gdown --folder exit code: $GDOWN_RC"
 
           python3 - <<'PY'
+          import hashlib
           import html
           import json
           import os
@@ -66,9 +72,16 @@ jobs:
           import urllib.request
 
           folder_id = os.environ["FOLDER_ID"]
+          clip_4_source = os.environ.get("CLIP_4_SOURCE", "clip_4_v2.mp4").strip() or "clip_4_v2.mp4"
           raw_dir = os.environ["RAW_DIR"]
           clip_dir = os.environ["CLIP_DIR"]
           artifact_dir = os.environ["ARTIFACT_DIR"]
+
+          slot_sources = [
+              (f"clip_{i}.mp4", clip_4_source if i == 4 else f"clip_{i}.mp4")
+              for i in range(7)
+          ]
+          required_sources = {src.lower() for _, src in slot_sources}
 
           def scan_files(root):
               found = []
@@ -78,12 +91,22 @@ jobs:
                       found.append((fn, full, os.path.getsize(full)))
               return found
 
+          def sha256_prefix(path, length=12):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()[:length]
+
           files = scan_files(raw_dir)
           mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
+          present_nonempty = {fn.lower() for fn, _, sz in mp4s if sz > 0}
+          missing_sources = sorted(required_sources - present_nonempty)
 
-          # Fallback: scrape embeddedfolderview if gdown --folder returned fewer than 7 mp4s
+          # Fallback: scrape embeddedfolderview if any required clip (e.g. clip_4_v2.mp4) was not downloaded
           fallback_notes = []
-          if len(mp4s) < 7:
+          if missing_sources:
+              fallback_notes.append(f"missing after gdown --folder: {', '.join(missing_sources)}")
               url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
               try:
                   req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -93,13 +116,11 @@ jobs:
                       body,
                       flags=re.S,
                   )
-                  fallback_notes.append(f"embeddedfolderview entries found: {len(entries)}")
-                  existing_names = {fn.lower() for fn, _, sz in files if sz > 0}
+                  mp4_entry_names = [html.unescape(rn).strip() for _, rn in entries if html.unescape(rn).strip().lower().endswith(".mp4")]
+                  fallback_notes.append(f"embeddedfolderview entries found: {len(entries)} (mp4s: {', '.join(mp4_entry_names)})")
                   for fid, raw_name in entries:
                       name = html.unescape(raw_name).strip()
-                      if not name.lower().endswith(".mp4"):
-                          continue
-                      if name.lower() in existing_names:
+                      if name.lower() not in missing_sources:
                           continue
                       dest = os.path.join(raw_dir, name)
                       p = subprocess.run(
@@ -121,20 +142,29 @@ jobs:
               print(f"  [fallback] {note}")
 
           by_lower = {}
+          all_mp4_details = []
           for fn, full, sz in mp4s:
+              digest = sha256_prefix(full) if sz > 0 else None
+              all_mp4_details.append({"name": fn, "bytes": sz, "sha256_12": digest})
               if fn.lower() not in by_lower and sz > 0:
-                  by_lower[fn.lower()] = (fn, full, sz)
+                  by_lower[fn.lower()] = (fn, full, sz, digest)
 
-          expected = [f"clip_{i}.mp4" for i in range(7)]
           matched = []
           missing = []
           clip_probes = []
-          for name in expected:
-              if name in by_lower:
-                  orig_name, full, sz = by_lower[name]
-                  dest = os.path.join(clip_dir, name)
+          for target_name, source_name in slot_sources:
+              key = source_name.lower()
+              if key in by_lower:
+                  orig_name, full, sz, digest = by_lower[key]
+                  dest = os.path.join(clip_dir, target_name)
                   shutil.copy2(full, dest)
-                  probe = {"name": name, "orig_name": orig_name, "bytes": sz}
+                  probe = {
+                      "name": target_name,
+                      "source_name": source_name,
+                      "orig_name": orig_name,
+                      "bytes": sz,
+                      "sha256_12": digest,
+                  }
                   p = subprocess.run(
                       [
                           "ffprobe", "-v", "error", "-print_format", "json",
@@ -160,16 +190,19 @@ jobs:
                   else:
                       probe["valid"] = False
                       probe["error"] = p.stderr[-240:]
-                  matched.append(name)
+                  matched.append(target_name)
                   clip_probes.append(probe)
               else:
-                  missing.append(name)
+                  missing.append(f"{target_name} (source: {source_name})")
 
           inventory = {
               "folder_id": folder_id,
+              "clip_4_source": clip_4_source,
               "total_files_downloaded": len(files),
               "total_mp4_downloaded": len(mp4s),
               "all_mp4_names": [fn for fn, _, _ in mp4s],
+              "all_mp4_details": all_mp4_details,
+              "slot_mapping": {t: s for t, s in slot_sources},
               "matched_expected_clips": matched,
               "missing_expected_clips": missing,
               "clip_probes": clip_probes,
@@ -183,16 +216,17 @@ jobs:
               "",
               f"- Total files downloaded: **{len(files)}**",
               f"- Total `.mp4` files downloaded: **{len(mp4s)}**",
-              f"- Matched `clip_0.mp4`~`clip_6.mp4`: **{len(matched)} / 7**",
+              f"- `clip_4.mp4` source: **`{clip_4_source}`**",
+              f"- Matched slots (`clip_0.mp4`~`clip_6.mp4`): **{len(matched)} / 7**",
               f"- Missing: `{', '.join(missing) if missing else 'none'}`",
               "",
-              "| Clip | Size (MB) | Resolution | Duration (s) | FPS | Audio | Valid |",
-              "|---|---:|---|---:|---|---|---|",
+              "| Slot | Source | Size (MB) | SHA256 (12) | Resolution | Duration (s) | FPS | Audio | Valid |",
+              "|---|---|---:|---|---|---:|---|---|---|",
           ]
           for cp in clip_probes:
               res = f"{cp.get('width')}x{cp.get('height')}" if cp.get("width") else "-"
               lines.append(
-                  f"| `{cp['name']}` | {cp['bytes']/1024/1024:.2f} | {res} | "
+                  f"| `{cp['name']}` | `{cp['orig_name']}` | {cp['bytes']/1024/1024:.2f} | `{cp.get('sha256_12')}` | {res} | "
                   f"{cp.get('duration_sec')} | {cp.get('fps')} | {cp.get('has_audio')} | {cp.get('valid')} |"
               )
           md = "\n".join(lines) + "\n"
@@ -203,7 +237,11 @@ jobs:
 
           invalid = [cp["name"] for cp in clip_probes if not cp.get("valid")]
           if len(matched) != 7 or invalid:
-              print(f"ERROR: expected 7 valid clips (clip_0~6.mp4), got matched={len(matched)}, missing={missing}, invalid={invalid}", file=sys.stderr)
+              print(
+                  f"ERROR: expected 7 valid clips (clip_4 source={clip_4_source}), "
+                  f"got matched={len(matched)}, missing={missing}, invalid={invalid}",
+                  file=sys.stderr,
+              )
               sys.exit(1)
           PY
 
@@ -217,7 +255,7 @@ jobs:
             -o "$ARTIFACT_DIR/timelapse_ep001.mp4" \
             --dry-run | tee /tmp/timelapse_run.log
 
-      - name: Extract captures (0s, 24s, end), narration duration table, and seam inspection sheets
+      - name: Extract captures (0s, 24s, end, clip_4 x2), narration duration table, and seam inspection sheets
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -229,6 +267,7 @@ jobs:
 
           clip_dir = os.environ["CLIP_DIR"]
           artifact_dir = os.environ["ARTIFACT_DIR"]
+          clip_4_source = os.environ.get("CLIP_4_SOURCE", "clip_4_v2.mp4").strip() or "clip_4_v2.mp4"
           mp4_path = os.path.join(artifact_dir, "timelapse_ep001.mp4")
           insp_dir = os.path.join(artifact_dir, "inspection")
           os.makedirs(insp_dir, exist_ok=True)
@@ -242,18 +281,16 @@ jobs:
           if not result:
               raise RuntimeError("TIMELAPSE_RESULT JSON line not found in make_timelapse.py output")
 
-          with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
-              json.dump(result, f, ensure_ascii=False, indent=2)
-
           render = result["render"]
           upload = result["upload"]
           total_dur = float(render["duration_sec"])
+          segs = render.get("narration_segments", [])
 
           # Confirm dryRun is True (never uploaded)
           if not upload.get("dryRun"):
               raise RuntimeError(f"Expected dryRun=True, got: {upload}")
 
-          # 2. Extract the 3 required captures: 0s, 24s, end
+          # 2. Extract required captures: 0s, 24s, end, plus 2 captures inside clip_4 segment
           def grab_frame(src, ts, out_png):
               p = subprocess.run(
                   [
@@ -275,19 +312,41 @@ jobs:
           try:
               grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
           except RuntimeError:
-              grab_frame(mp4_path, max(0.0, total_dur - 0.5), os.path.join(artifact_dir, "capture_end.png"))
+              end_ts = max(0.0, total_dur - 0.5)
+              grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
+
+          if len(segs) > 4:
+              w4_start = float(segs[4]["window_start_sec"])
+              w4_end = float(segs[4]["window_end_sec"])
+          else:
+              w4_start, w4_end = 30.90, min(total_dur - 0.2, 38.75)
+          clip4_t1 = round(min(max(w4_start + 0.5, w4_start + (w4_end - w4_start) * 0.35), max(0.0, total_dur - 0.5)), 2)
+          clip4_t2 = round(min(max(w4_start + 1.0, w4_end - 0.50), max(0.0, total_dur - 0.2)), 2)
+          grab_frame(mp4_path, clip4_t1, os.path.join(artifact_dir, "capture_clip4_1.png"))
+          grab_frame(mp4_path, clip4_t2, os.path.join(artifact_dir, "capture_clip4_2.png"))
+
+          result["captures"] = {
+              "capture_0s.png": 0.0,
+              "capture_24s.png": round(min(24.0, max(0.0, total_dur - 0.2)), 2),
+              "capture_end.png": round(end_ts, 2),
+              "capture_clip4_1.png": clip4_t1,
+              "capture_clip4_2.png": clip4_t2,
+          }
+          result["clip_4_source"] = clip_4_source
+          with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
 
           # 3. Write per-line narration duration table (Markdown + CSV)
-          segs = render.get("narration_segments", [])
           md_lines = [
               "# Timelapse Real-Clip Test Summary",
               "",
-              f"- **Clip count**: {render['clip_count']}",
+              f"- **Clip count**: {render['clip_count']} (`clip_4.mp4` <= `{clip_4_source}`)",
               f"- **Total duration**: {render['duration_sec']}s",
               f"- **Resolution**: {render['width']}x{render['height']}",
               f"- **Has audio**: {render['has_audio']} (duck_db: {render['duck_db']})",
               f"- **Crossfade / Loop**: crossfade={render['crossfade_sec']}s, loop={render['loop']} ({render['loop_mode']}, {render['loop_fade_sec']}s), speed_factor={render['speed_factor']}",
               f"- **TTS engine / voice**: {', '.join(render.get('tts_engines', []))} / {', '.join(render.get('tts_voices', []))}",
+              f"- **Captures**: `capture_0s.png` (0.0s), `capture_24s.png` (24.0s), `capture_end.png` ({end_ts:.2f}s), `capture_clip4_1.png` ({clip4_t1:.2f}s), `capture_clip4_2.png` ({clip4_t2:.2f}s)",
               f"- **Upload**: dryRun={upload.get('dryRun')} ({upload.get('reason')})",
               "",
               "## Per-Line Narration Duration Table (줄별 음성 길이 표)",
@@ -420,9 +479,38 @@ jobs:
               tag = "seam_6_0_loop" if (a == 6 and b == 0) else f"seam_{a}_{b}"
               strip.save(os.path.join(insp_dir, f"{tag}.png"))
 
-          # Remove individual intermediate raw_clip_* and stitched_seam_* pngs to keep artifact clean
+          # Detailed 8-frame timeline of clip_4 (from clip_4_v2.mp4) to inspect mid-clip motion & crane exit at end
+          c4_path = os.path.join(clip_dir, "clip_4.mp4")
+          c4_dur = float(probes["clip_4.mp4"]["duration_sec"] or 8.0)
+          c4_pts = [
+              0.10,
+              min(1.20, max(0.10, c4_dur * 0.15)),
+              min(2.40, max(0.20, c4_dur * 0.30)),
+              min(3.60, max(0.30, c4_dur * 0.45)),
+              min(4.80, max(0.40, c4_dur * 0.60)),
+              min(6.00, max(0.50, c4_dur * 0.75)),
+              min(7.00, max(0.60, c4_dur * 0.88)),
+              max(0.0, c4_dur - 0.15),
+          ]
+          tl_w, tl_h = 300, 533
+          tl_sheet = Image.new("RGB", (tl_w * 4, (tl_h + hdr_h) * 2), (20, 20, 20))
+          tl_draw = ImageDraw.Draw(tl_sheet)
+          for idx, ts in enumerate(c4_pts):
+              tmp_p = os.path.join(insp_dir, f"clip4_tl_{idx}.png")
+              grab_frame(c4_path, ts, tmp_p)
+              im = Image.open(tmp_p).convert("RGB").resize((tl_w, tl_h), Image.Resampling.LANCZOS)
+              col = idx % 4
+              row = idx // 4
+              x0 = col * tl_w
+              y0 = row * (tl_h + hdr_h)
+              tl_draw.rectangle([x0, y0, x0 + tl_w, y0 + hdr_h], fill=(35, 35, 35))
+              tl_draw.text((x0 + 10, y0 + 6), f"clip_4 @{ts:.2f}s", fill=(255, 255, 0), font=font)
+              tl_sheet.paste(im, (x0, y0 + hdr_h))
+          tl_sheet.save(os.path.join(insp_dir, "clip_4_timeline.png"))
+
+          # Remove individual intermediate raw_clip_*, stitched_seam_*, and clip4_tl_* pngs to keep artifact clean
           for fn in list(os.listdir(insp_dir)):
-              if fn.startswith("raw_clip_") or fn.startswith("stitched_seam_"):
+              if fn.startswith("raw_clip_") or fn.startswith("stitched_seam_") or fn.startswith("clip4_tl_"):
                   os.remove(os.path.join(insp_dir, fn))
 
           print("Generated artifacts:", sorted(os.listdir(artifact_dir)))
