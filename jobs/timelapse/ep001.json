@@ -1,0 +1,33 @@
+{
+  "id": "ep001",
+  "title": "Carving an Arctic Ice Cliff Base in 60 Seconds",
+  "description": "Concept timelapse of engineers carving a futuristic outpost directly into a sheer Arctic ice cliff.",
+  "hashtags": [
+    "#timelapse",
+    "#arctic",
+    "#megastructure",
+    "#architecture",
+    "#aiart",
+    "#Shorts"
+  ],
+  "narration_note": "PLACEHOLDER_PENDING_DOC_TIMELAPSE_EP001: Replace these 7 lines verbatim with company doc timelapse-ep001 '영어 내레이션' before rendering final clips.",
+  "narration": [
+    "Survey crews anchor to a sheer Arctic ice cliff before the first cut begins.",
+    "Thermal borers carve deep entry tunnels straight into the frozen blue wall.",
+    "Reinforced titanium ribs lock into the glacier to hold back tons of shifting ice.",
+    "Heated habitat modules slide inside the cliffside, sealing out sub-zero storms.",
+    "Panoramic thermal glass panels ignite across the face of the frozen fortress.",
+    "Vertical wind turbines and solar arrays crown the ridge to power the outpost.",
+    "By polar night, an impossible Arctic research base glows inside the glacier."
+  ],
+  "voice": "en-US-AndrewNeural",
+  "duck_db": -12.0,
+  "max_narration_speed": 1.15,
+  "subtitle_max_chars": 32,
+  "loop": true,
+  "crossfade_sec": 0.15,
+  "loop_fade_sec": 0.5,
+  "loop_mode": "crossfade",
+  "max_duration_sec": 60.0,
+  "category_id": "28"
+}

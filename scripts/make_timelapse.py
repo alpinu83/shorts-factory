@@ -1,30 +1,36 @@
-"""글로벌 AI 타임랩스 쇼츠 제작기 (8초 9:16 클립 7개 합치기 + ShowIt 비공개 업로드).
+"""글로벌 AI 타임랩스 쇼츠 제작기 (8초 9:16 클립 7개 합치기 + 영어 내레이션·자막 + ShowIt 비공개 업로드).
 
 입력:
-  한 폴더에 clip_0.mp4 ~ clip_6.mp4 + job.json(제목, 설명, 해시태그, 루프 여부 등)
+  한 폴더에 clip_0.mp4 ~ clip_6.mp4 + job.json(제목, 설명, 해시태그, 루프 여부, narration 배열 등)
 
 동작:
-  1) 7개 클립을 720x1280(9:16) 30fps로 정규화해 순서대로 합침(소리 포함, 이음새 0~0.2초 크로스페이드)
-  2) 화면 위 글자/자막은 넣지 않음
-  3) 루프 옵션이 켜져 있으면 마지막 장면에서 첫 장면으로 자연스럽게 이어지게(기본 0.5초 랩어라운드 크로스페이드)
-  4) 총 길이가 60초를 넘으면 60초 이하가 되도록 영상·오디오 속도를 함께 맞춤
+  1) 7개 클립을 1080x1920(9:16) 30fps로 정규화해 순서대로 합침(소리 포함, 이음새 0~0.2초 크로스페이드)
+  2) 루프 옵션이 켜져 있으면 마지막 장면에서 첫 장면으로 자연스럽게 이어지게(기본 0.5초 랩어라운드 크로스페이드)
+  3) 총 길이가 60초를 넘으면 60초 이하가 되도록 영상·오디오 속도를 함께 맞춤
+  4) job JSON에 narration 배열(구간별 영어 1줄)이 있으면:
+     - 무료·키 없는 영어 음성(edge-tts 기본 en-US-AndrewNeural → gTTS → Windows SAPI / espeak-ng 폴백)으로 합성
+     - 각 줄이 해당 8초 구간 안에 끝나도록 넘칠 때만 최대 1.15배까지 말 속도 조정
+     - 내레이션이 나오는 구간 동안 Veo 현장 소리를 -12dB 안팎으로 부드럽게 낮춤(덕킹)
+     - 같은 문장을 1080x1920 하단 3분의 1 위(MarginV=640), 굵은 흰 글씨 + 검은 테두리, 한 줄 최대 32자 안팎으로 줄바꿈해 화면 자막으로 합성
   5) 기존 youtube_upload.py를 재사용해 ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시(containsSyntheticMedia=true)로 업로드.
      ShowIt 인증 토큰(SHOWIT_YT_REFRESH_TOKEN 등)이 없거나 --dry-run이면 업로드는 건너뛰고 메타데이터만 출력.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
 import youtube_upload  # noqa: E402
 
 CLIP_COUNT = 7
-TARGET_WIDTH = 720
-TARGET_HEIGHT = 1280
+TARGET_WIDTH = 1080
+TARGET_HEIGHT = 1920
 TARGET_FPS = 30
 TARGET_AUDIO_RATE = 48000
 
@@ -33,6 +39,21 @@ MAX_CROSSFADE_SEC = 0.20
 DEFAULT_LOOP_FADE_SEC = 0.50
 MAX_DURATION_SEC = 60.0
 SPEEDUP_SAFETY_MARGIN_SEC = 0.30
+
+DEFAULT_TTS_VOICE = "en-US-AndrewNeural"
+MAX_NARRATION_SPEED = 1.15
+DEFAULT_DUCK_DB = -12.0
+DUCK_RAMP_SEC = 0.20
+SEGMENT_PAD_START_SEC = 0.15
+SEGMENT_PAD_END_SEC = 0.15
+
+SUBTITLE_MAX_CHARS = 32
+SUBTITLE_FONT_SIZE = 56
+SUBTITLE_MARGIN_L = 60
+SUBTITLE_MARGIN_R = 60
+SUBTITLE_MARGIN_V = 640  # 1920px 세로의 하단 3분의 1(640px) 바로 위
+SUBTITLE_OUTLINE = 6
+SUBTITLE_SHADOW = 2
 
 SHOWIT_CHANNEL_HANDLE = "@ShowIt-p3f"
 SHOWIT_CHANNEL_ID = "UC5YJI9-LqtowXULE0_wclvg"
@@ -129,6 +150,34 @@ def probe_media(path):
     return parse_ffmpeg_probe_output(p.stderr)
 
 
+def probe_audio_duration(path):
+    """오디오 파일의 길이(초)를 반환 (ffprobe 우선, 없으면 ffmpeg -i stderr 파싱)."""
+    ffprobe_bin = find_ffprobe()
+    if ffprobe_bin:
+        p = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if p.returncode == 0 and p.stdout.strip():
+            return float(p.stdout.strip())
+    ffmpeg_bin = find_ffmpeg()
+    p = subprocess.run([ffmpeg_bin, "-hide_banner", "-i", path], capture_output=True, text=True)
+    dm = _DURATION_RE.search(p.stderr)
+    if not dm:
+        raise RuntimeError(f"오디오 길이를 읽지 못했습니다({path}): {p.stderr[-300:]}")
+    return int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))
+
+
 def normalize_hashtags(raw):
     """해시태그 목록을 '#tag' 형태로 정리(중복 제거, 순서 유지)."""
     if not raw:
@@ -149,6 +198,23 @@ def normalize_hashtags(raw):
             seen.add(key)
             out.append(tag)
     return out
+
+
+def normalize_narration(raw):
+    """편 정보 JSON의 narration 배열(8초 구간별 영어 1줄) 검증 및 정규화."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("narration은 구간별 영어 문장 문자열 리스트(배열)여야 합니다.")
+    lines = []
+    for idx, item in enumerate(raw):
+        if item is None:
+            lines.append("")
+            continue
+        if not isinstance(item, str):
+            raise ValueError(f"narration[{idx}]는 문자열이어야 합니다: {type(item).__name__}")
+        lines.append(" ".join(item.split()))
+    return lines
 
 
 def load_job(input_dir, job_path=None):
@@ -198,11 +264,30 @@ def load_job(input_dir, job_path=None):
     if loop_mode not in ("crossfade", "fade"):
         raise ValueError("loop_mode는 'crossfade' 또는 'fade'여야 합니다.")
 
+    narration = normalize_narration(raw.get("narration"))
+    voice = str(raw.get("voice") or os.environ.get("TIMELAPSE_TTS_VOICE") or DEFAULT_TTS_VOICE).strip()
+    duck_db = float(raw.get("duck_db", DEFAULT_DUCK_DB))
+    if duck_db < -30.0 or duck_db > 0.0:
+        raise ValueError(f"duck_db는 -30.0~0.0 dB 범위여야 합니다: {duck_db}")
+
+    max_narration_speed = float(raw.get("max_narration_speed", MAX_NARRATION_SPEED))
+    if max_narration_speed < 1.0 or max_narration_speed > MAX_NARRATION_SPEED:
+        raise ValueError(f"max_narration_speed는 1.0~{MAX_NARRATION_SPEED} 범위여야 합니다: {max_narration_speed}")
+
+    subtitle_max_chars = int(raw.get("subtitle_max_chars", SUBTITLE_MAX_CHARS))
+    if subtitle_max_chars < 16 or subtitle_max_chars > 48:
+        raise ValueError(f"subtitle_max_chars는 16~48 범위여야 합니다: {subtitle_max_chars}")
+
     return {
         "id": str(raw.get("id") or os.path.splitext(os.path.basename(path))[0]).strip(),
         "title": title,
         "description": str(raw.get("description") or "").strip(),
         "hashtags": normalize_hashtags(raw.get("hashtags")),
+        "narration": narration,
+        "voice": voice,
+        "duck_db": duck_db,
+        "max_narration_speed": max_narration_speed,
+        "subtitle_max_chars": subtitle_max_chars,
         "loop": bool(raw.get("loop", True)),
         "crossfade_sec": crossfade,
         "loop_fade_sec": loop_fade,
@@ -257,6 +342,476 @@ def atempo_chain(speed):
     return ",".join(filters)
 
 
+def default_subtitle_font():
+    """OS별 기본 영어 산세리프 굵은 자막 폰트 반환 (TIMELAPSE_FONT 환경변수 우선)."""
+    env_font = os.environ.get("TIMELAPSE_FONT", "").strip()
+    if env_font:
+        return env_font
+    return "Arial" if os.name == "nt" else "DejaVu Sans"
+
+
+def escape_ffmpeg_filter_path(path):
+    """FFmpeg subtitles 필터용 경로 이스케이프 (Windows 드라이브 콜론 및 역슬래시 대응)."""
+    norm = os.path.abspath(path).replace("\\", "/")
+    return norm.replace(":", "\\:").replace("'", "\\'")
+
+
+def ass_time(sec):
+    """초 단위를 ASS 자막 타임스탬프(H:MM:SS.cc)로 변환."""
+    sec = max(0.0, float(sec))
+    total_cs = int(round(sec * 100))
+    cs = total_cs % 100
+    total_s = total_cs // 100
+    h, rem = divmod(total_s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def ass_escape(text):
+    """ASS 이벤트 문자열 특수문자 이스케이프."""
+    return str(text).replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+def wrap_subtitle_lines(text, max_chars=SUBTITLE_MAX_CHARS):
+    """영어 자막 문장을 한 줄 최대 max_chars(기본 32자) 안팎으로 균형 있게 줄바꿈."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    # 단어가 max_chars를 초과하면 단어 단위 분할
+    tokens = []
+    for word in cleaned.split(" "):
+        while len(word) > max_chars:
+            tokens.append(word[:max_chars])
+            word = word[max_chars:]
+        if word:
+            tokens.append(word)
+
+    # 동적 계획법으로 최소 줄 수 + 줄 길이 편차 최소(균형 줄바꿈) 계산
+    n = len(tokens)
+    # dp[i] = (line_count, sum_of_squared_slack, next_index)
+    dp = [None] * (n + 1)
+    dp[n] = (0, 0, n)
+    for i in range(n - 1, -1, -1):
+        line_len = 0
+        best = None
+        for j in range(i, n):
+            w_len = len(tokens[j])
+            line_len = w_len if j == i else line_len + 1 + w_len
+            if line_len > max_chars:
+                break
+            nxt_lines, nxt_cost, _ = dp[j + 1]
+            slack = max_chars - line_len
+            cand = (nxt_lines + 1, nxt_cost + slack * slack, j + 1)
+            if best is None or cand[:2] < best[:2]:
+                best = cand
+        dp[i] = best
+
+    lines = []
+    idx = 0
+    while idx < n:
+        nxt = dp[idx][2]
+        lines.append(" ".join(tokens[idx:nxt]))
+        idx = nxt
+    return lines
+
+
+def write_timelapse_ass(
+    ass_path,
+    narration_tracks,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    max_chars=SUBTITLE_MAX_CHARS,
+    font_name=None,
+):
+    """1080x1920 하단 3분의 1 위(MarginV=640), 굵은 흰 글씨 + 검은 테두리 ASS 자막 파일 생성."""
+    font = font_name or default_subtitle_font()
+    newline = "\\N"
+    events = []
+    for tr in narration_tracks:
+        text = str(tr.get("text") or "").strip()
+        if not text:
+            continue
+        lines = wrap_subtitle_lines(text, max_chars=max_chars)
+        if not lines:
+            continue
+        # 1~3줄 문장은 한 화면에 온전히 보여주고, 4줄 이상 긴 문장만 2줄씩 분할
+        chunks = [lines] if len(lines) <= 3 else [lines[i:i + 2] for i in range(0, len(lines), 2)]
+        start = float(tr["start_sec"])
+        end = min(float(tr["window_end_sec"]), float(tr["end_sec"]) + 0.12)
+        if end <= start + 0.05:
+            end = start + 0.05
+        dur = end - start
+        total_chars = sum(len("".join(c)) for c in chunks) or 1
+        cur_t = start
+        for idx, chunk in enumerate(chunks):
+            c_dur = dur * (len("".join(chunk)) / total_chars)
+            next_t = end if idx == len(chunks) - 1 else min(end, cur_t + c_dur)
+            body = newline.join(ass_escape(line) for line in chunk)
+            events.append(
+                f"Dialogue: 0,{ass_time(cur_t)},{ass_time(next_t)},Sub,,0,0,0,,{body}"
+            )
+            cur_t = next_t
+
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {int(width)}
+PlayResY: {int(height)}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,{font},{SUBTITLE_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{SUBTITLE_OUTLINE},{SUBTITLE_SHADOW},2,{SUBTITLE_MARGIN_L},{SUBTITLE_MARGIN_R},{SUBTITLE_MARGIN_V},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    os.makedirs(os.path.dirname(os.path.abspath(ass_path)), exist_ok=True)
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(header + "\n".join(events) + ("\n" if events else ""))
+    return ass_path
+
+
+def _synthesize_edge_tts(text, out_mp3, voice):
+    """저장소 기본 무료 음성(edge-tts)으로 영어 MP3 생성."""
+    edge_bin = shutil.which("edge-tts")
+    if edge_bin:
+        cmd = [edge_bin, "--voice", voice, "--text", text, "--write-media", out_mp3]
+    elif importlib.util.find_spec("edge_tts") is not None:
+        cmd = [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text, "--write-media", out_mp3]
+    else:
+        raise FileNotFoundError("edge-tts가 설치되어 있지 않습니다.")
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if p.returncode != 0 or not os.path.isfile(out_mp3) or os.path.getsize(out_mp3) < 500:
+        raise RuntimeError(f"edge-tts 실패: {(p.stderr or p.stdout)[-240:]}")
+    return {"path": out_mp3, "engine": "edge-tts", "voice": voice}
+
+
+def _synthesize_gtts(text, out_mp3):
+    """무료·키 없는 대체 음성(gTTS 영어)으로 MP3 생성."""
+    from gtts import gTTS  # noqa: PLC0415
+
+    gTTS(text=text, lang="en").save(out_mp3)
+    if not os.path.isfile(out_mp3) or os.path.getsize(out_mp3) < 500:
+        raise RuntimeError("gTTS 출력 파일이 비어 있습니다.")
+    return {"path": out_mp3, "engine": "gtts", "voice": "gTTS (en)"}
+
+
+def _synthesize_windows_sapi(text, out_wav):
+    """Windows 기본 내장 오프라인 영어 음성(System.Speech SAPI) 폴백."""
+    if os.name != "nt":
+        raise RuntimeError("Windows SAPI는 Windows 환경에서만 사용할 수 있습니다.")
+    ps_script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1; "
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name); $name = $v.VoiceInfo.Name } else { $name = $s.Voice.Name }; "
+        "$s.SetOutputToWaveFile($env:TIMELAPSE_TTS_OUT); "
+        "$s.Speak($env:TIMELAPSE_TTS_TEXT); "
+        "$s.Dispose(); "
+        "Write-Output $name"
+    )
+    env = dict(os.environ)
+    env["TIMELAPSE_TTS_TEXT"] = text
+    env["TIMELAPSE_TTS_OUT"] = os.path.abspath(out_wav)
+    p = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    if p.returncode != 0 or not os.path.isfile(out_wav) or os.path.getsize(out_wav) < 500:
+        raise RuntimeError(f"Windows SAPI 실패: {(p.stderr or p.stdout)[-240:]}")
+    voice_name = (p.stdout or "").strip().splitlines()[-1].strip() if (p.stdout or "").strip() else "Windows SAPI (en-US)"
+    return {"path": out_wav, "engine": "windows-sapi", "voice": voice_name}
+
+
+def _synthesize_espeak(text, out_wav):
+    """Linux 오프라인 무료 영어 음성(espeak-ng / espeak) 폴백."""
+    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not espeak_bin:
+        raise FileNotFoundError("espeak-ng / espeak가 설치되어 있지 않습니다.")
+    p = subprocess.run([espeak_bin, "-v", "en-us", "-w", out_wav, text], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0 or not os.path.isfile(out_wav) or os.path.getsize(out_wav) < 500:
+        raise RuntimeError(f"espeak 실패: {(p.stderr or p.stdout)[-240:]}")
+    eng = os.path.basename(espeak_bin)
+    return {"path": out_wav, "engine": eng, "voice": f"{eng} (en-us)"}
+
+
+def synthesize_narration_line(text, out_prefix, voice=DEFAULT_TTS_VOICE):
+    """무료·키 없는 영어 음성 합성 (edge-tts → gTTS → Windows SAPI → espeak-ng 순)."""
+    errors = []
+    mp3_path = f"{out_prefix}.mp3"
+    wav_path = f"{out_prefix}.wav"
+
+    try:
+        return _synthesize_edge_tts(text, mp3_path, voice)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"edge-tts: {e}")
+
+    try:
+        return _synthesize_gtts(text, mp3_path)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"gtts: {e}")
+
+    if os.name == "nt":
+        try:
+            return _synthesize_windows_sapi(text, wav_path)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"windows-sapi: {e}")
+    else:
+        try:
+            return _synthesize_espeak(text, wav_path)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"espeak: {e}")
+
+    raise RuntimeError(
+        "무료 영어 TTS 합성에 모두 실패했습니다 (pip install edge-tts gTTS 권장): "
+        + " | ".join(errors)
+    )
+
+
+def normalize_and_trim_speech(src_path, dst_wav):
+    """TTS 앞뒤 무음(-45dB)을 잘라내고 48kHz 스테레오 WAV로 정규화."""
+    ffmpeg_bin = find_ffmpeg()
+    af_trim = (
+        "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB,"
+        "areverse,"
+        "silenceremove=start_periods=1:start_duration=0:start_threshold=-45dB,"
+        "areverse,"
+        f"aformat=sample_fmts=s16:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo"
+    )
+    p = subprocess.run(
+        [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", src_path, "-af", af_trim, dst_wav],
+        capture_output=True,
+        text=True,
+    )
+    if p.returncode == 0 and os.path.isfile(dst_wav):
+        try:
+            if probe_audio_duration(dst_wav) >= 0.15:
+                return dst_wav
+        except Exception:  # noqa: BLE001
+            pass
+    # 무음 자르기 실패/과절단 시 원본을 48kHz 스테레오 WAV로만 변환
+    p2 = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            src_path,
+            "-ar",
+            str(TARGET_AUDIO_RATE),
+            "-ac",
+            "2",
+            dst_wav,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if p2.returncode != 0:
+        raise RuntimeError(f"음성 WAV 변환 실패({src_path}): {p2.stderr[-300:]}")
+    return dst_wav
+
+
+def fit_speech_to_window(src_wav, dst_wav, raw_dur, slot_dur, max_window_dur, max_speed=MAX_NARRATION_SPEED):
+    """내레이션 1줄을 구간 길이에 맞게 최대 max_speed(1.15배)까지만 속도 조정해 저장."""
+    if raw_dur <= slot_dur:
+        speed = 1.0
+        clamped = False
+    else:
+        needed = raw_dur / slot_dur
+        speed = min(float(max_speed), needed)
+        clamped = needed > float(max_speed)
+
+    expected_dur = raw_dur / speed
+    truncated = expected_dur > max_window_dur
+    final_dur = min(expected_dur, max_window_dur)
+
+    filters = []
+    if speed > 1.0 + 1e-4:
+        filters.append(atempo_chain(speed))
+    if truncated:
+        fade_d = min(0.08, max_window_dur * 0.2)
+        fade_st = max(0.0, max_window_dur - fade_d)
+        filters.append(f"atrim=duration={max_window_dur:.4f},asetpts=PTS-STARTPTS,afade=t=out:st={fade_st:.4f}:d={fade_d:.4f}")
+    filters.append(f"aresample={TARGET_AUDIO_RATE}")
+
+    if not filters or (speed <= 1.0 + 1e-4 and not truncated):
+        shutil.copyfile(src_wav, dst_wav)
+    else:
+        ffmpeg_bin = find_ffmpeg()
+        p = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                src_wav,
+                "-af",
+                ",".join(filters),
+                "-ar",
+                str(TARGET_AUDIO_RATE),
+                "-ac",
+                "2",
+                dst_wav,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"내레이션 속도 맞춤 실패: {p.stderr[-300:]}")
+    measured = probe_audio_duration(dst_wav)
+    return {
+        "path": dst_wav,
+        "speed_factor": round(speed, 4),
+        "clamped_at_max_speed": clamped,
+        "truncated": truncated,
+        "duration_sec": round(min(measured, max_window_dur), 3),
+        "expected_duration_sec": round(final_dur, 3),
+    }
+
+
+def compute_segment_windows(durations, crossfade_sec, loop_mode, loop_fade_sec, speed_factor=1.0):
+    """합쳐진 타임라인 상에서 각 클립(구간)의 [시작, 종료] 시각(초) 계산."""
+    n = len(durations)
+    cf = float(crossfade_sec)
+    lf = float(loop_fade_sec) if loop_mode == "crossfade" else 0.0
+    inv_speed = 1.0 / float(speed_factor or 1.0)
+
+    raw_starts = []
+    acc = 0.0
+    for i, d in enumerate(durations):
+        st = 0.0 if i == 0 else max(0.0, acc - cf)
+        raw_starts.append(st)
+        acc = st + float(d)
+    stitched_dur = acc
+    looped_dur = max(0.1, stitched_dur - lf)
+
+    windows = []
+    for i in range(n):
+        raw_s = raw_starts[i]
+        raw_e = raw_starts[i + 1] if i + 1 < n else stitched_dur
+        if loop_mode == "crossfade":
+            s = max(0.0, raw_s - lf)
+            e = min(looped_dur, raw_e - lf)
+        else:
+            s = raw_s
+            e = raw_e
+        windows.append((round(s * inv_speed, 4), round(e * inv_speed, 4)))
+    return windows
+
+
+def prepare_narration_tracks(
+    narration_lines,
+    windows,
+    work_dir,
+    voice=DEFAULT_TTS_VOICE,
+    max_speed=MAX_NARRATION_SPEED,
+    tts_fn=None,
+):
+    """구간별 영어 내레이션 합성 + 8초 구간 내 속도 맞춤(최대 1.15배) 처리."""
+    if not narration_lines:
+        return []
+    if len(narration_lines) != len(windows):
+        raise ValueError(
+            f"narration 항목 수({len(narration_lines)})는 클립 수({len(windows)})와 같아야 합니다."
+        )
+    synth = tts_fn or synthesize_narration_line
+    tracks = []
+    for i, (line, (win_start, win_end)) in enumerate(zip(narration_lines, windows)):
+        text = " ".join(str(line or "").split())
+        if not text:
+            continue
+        win_len = max(0.3, win_end - win_start)
+        pad_start = min(SEGMENT_PAD_START_SEC, win_len * 0.05)
+        pad_end = min(SEGMENT_PAD_END_SEC, win_len * 0.05)
+        slot_dur = max(0.25, win_len - pad_start - pad_end)
+
+        raw_prefix = os.path.join(work_dir, f"narr_{i}_raw")
+        tts_res = synth(text, raw_prefix, voice)
+        trimmed_wav = os.path.join(work_dir, f"narr_{i}_trim.wav")
+        normalize_and_trim_speech(tts_res["path"], trimmed_wav)
+        raw_dur = probe_audio_duration(trimmed_wav)
+
+        # 기본은 pad_start에서 시작; 1.15배에서도 slot_dur를 넘기면 pad_start를 줄여 구간 끝 안에 맞춤
+        max_window_dur = max(0.25, win_len - 0.08)
+        fitted_wav = os.path.join(work_dir, f"narr_{i}_fit.wav")
+        fit = fit_speech_to_window(
+            trimmed_wav,
+            fitted_wav,
+            raw_dur=raw_dur,
+            slot_dur=slot_dur,
+            max_window_dur=max_window_dur,
+            max_speed=max_speed,
+        )
+        dur = fit["duration_sec"]
+        if dur <= slot_dur + 0.02:
+            start_sec = win_start + pad_start
+        else:
+            start_sec = win_start + max(0.02, min(pad_start, (win_len - dur) * 0.5))
+        end_sec = min(win_end - 0.02, start_sec + dur)
+        tracks.append(
+            {
+                "index": i,
+                "text": text,
+                "window_start_sec": round(win_start, 3),
+                "window_end_sec": round(win_end, 3),
+                "start_sec": round(start_sec, 3),
+                "end_sec": round(end_sec, 3),
+                "raw_duration_sec": round(raw_dur, 3),
+                "duration_sec": round(end_sec - start_sec, 3),
+                "speed_factor": fit["speed_factor"],
+                "clamped_at_max_speed": fit["clamped_at_max_speed"],
+                "truncated": fit["truncated"],
+                "engine": tts_res["engine"],
+                "voice": tts_res["voice"],
+                "audio_path": fit["path"],
+            }
+        )
+    return tracks
+
+
+def build_ducking_expression(intervals, duck_db=DEFAULT_DUCK_DB, ramp_sec=DUCK_RAMP_SEC):
+    """내레이션 구간 동안 Veo 현장 소리를 duck_db(-12dB 안팎)로 부드럽게 낮추는 FFmpeg volume 표현식 생성."""
+    clean = sorted((float(a), float(b)) for a, b in intervals if float(b) > float(a))
+    if not clean or float(duck_db) >= -0.05:
+        return "1"
+
+    # 가까운 구간(간격 <= 2*ramp)은 하나로 합쳐 음량 펌핑 방지
+    merged = [list(clean[0])]
+    for a, b in clean[1:]:
+        if a - merged[-1][1] <= 2.0 * ramp_sec:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+
+    duck_gain = 10.0 ** (float(duck_db) / 20.0)
+    reduction = 1.0 - duck_gain
+
+    terms = []
+    for a, b in merged:
+        a0 = max(0.0, a - ramp_sec)
+        b1 = b + ramp_sec
+        seg_terms = [f"between(t,{a:.3f},{b:.3f})"]
+        if a > a0 + 1e-3:
+            seg_terms.append(f"between(t,{a0:.3f},{a:.3f})*(t-{a0:.3f})/{(a - a0):.3f}")
+        if b1 > b + 1e-3:
+            seg_terms.append(f"between(t,{b:.3f},{b1:.3f})*({b1:.3f}-t)/{(b1 - b):.3f}")
+        terms.append("+".join(seg_terms))
+
+    combined = "+".join(terms)
+    return f"1-{reduction:.4f}*min(1,{combined})"
+
+
 def build_filter_complex(
     infos,
     crossfade_sec=DEFAULT_CROSSFADE_SEC,
@@ -264,11 +819,13 @@ def build_filter_complex(
     loop_fade_sec=DEFAULT_LOOP_FADE_SEC,
     loop_mode="crossfade",
     max_duration_sec=MAX_DURATION_SEC,
+    narration_tracks=None,
+    ass_path=None,
+    duck_db=DEFAULT_DUCK_DB,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
 ):
-    """7개 클립 합치기 + 루프 전환 + 60초 이하 속도 맞춤용 FFmpeg filter_complex 문자열 생성.
-
-    화면 안 글자(drawtext/subtitles)는 절대 넣지 않는다.
-    """
+    """7개 클립 합치기 + 루프 전환 + 60초 이하 속도 맞춤 + (선택) 내레이션 덕킹·자막 FFmpeg filter_complex 생성."""
     if not infos:
         raise ValueError("합칠 클립 정보가 비어 있습니다.")
     n = len(infos)
@@ -284,10 +841,10 @@ def build_filter_complex(
     parts = []
     for i, info in enumerate(infos):
         d = durations[i]
-        # 720x1280(9:16) 유지, 30fps + 공통 타임베이스로 xfade 호환성 확보
+        # 1080x1920(9:16) 정규화, 30fps + 공통 타임베이스로 xfade 호환성 확보
         parts.append(
-            f"[{i}:v]scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=increase,"
-            f"crop={TARGET_WIDTH}:{TARGET_HEIGHT},setsar=1,fps={TARGET_FPS},"
+            f"[{i}:v]scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={int(width)}:{int(height)},setsar=1,fps={TARGET_FPS},"
             f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
         )
         if info.get("has_audio"):
@@ -355,17 +912,63 @@ def build_filter_complex(
             effective_loop_mode = "fade"
 
     # 3) 총 길이 60초 이하로 속도 맞추기 (60초 이하면 배속 1.0 유지)
+    has_narration = bool(narration_tracks)
+    has_subtitles = bool(ass_path)
+    v_stage = "vpre" if has_subtitles else "vout"
+    a_stage = "abg" if has_narration else "aout"
     if looped_dur > max_duration_sec:
         target_dur = max(1.0, max_duration_sec - SPEEDUP_SAFETY_MARGIN_SEC)
         speed = looped_dur / target_dur
-        parts.append(f"[{cur_v}]setpts=PTS/{speed:.6f},fps={TARGET_FPS},format=yuv420p[vout]")
-        parts.append(f"[{cur_a}]{atempo_chain(speed)},aresample={TARGET_AUDIO_RATE}[aout]")
+        parts.append(f"[{cur_v}]setpts=PTS/{speed:.6f},fps={TARGET_FPS},format=yuv420p[{v_stage}]")
+        parts.append(f"[{cur_a}]{atempo_chain(speed)},aresample={TARGET_AUDIO_RATE}[{a_stage}]")
         expected_dur = target_dur
     else:
         speed = 1.0
-        parts.append(f"[{cur_v}]format=yuv420p[vout]")
-        parts.append(f"[{cur_a}]aresample={TARGET_AUDIO_RATE}[aout]")
+        parts.append(f"[{cur_v}]format=yuv420p[{v_stage}]")
+        parts.append(f"[{cur_a}]aresample={TARGET_AUDIO_RATE}[{a_stage}]")
         expected_dur = looped_dur
+
+    # 4) 선택: 화면 자막(ASS) 합성
+    if has_subtitles:
+        escaped_ass = escape_ffmpeg_filter_path(ass_path)
+        parts.append(f"[vpre]subtitles=filename='{escaped_ass}',format=yuv420p[vout]")
+
+    # 5) 선택: 영어 내레이션 믹싱 + Veo 현장 소리 덕킹(-12dB 안팎)
+    duck_expr = None
+    if has_narration:
+        duck_expr = build_ducking_expression(
+            [(tr["start_sec"], tr["end_sec"]) for tr in narration_tracks],
+            duck_db=duck_db,
+        )
+        parts.append(f"[abg]volume='{duck_expr}':eval=frame[abg_ducked]")
+        narr_labels = []
+        for k, tr in enumerate(narration_tracks):
+            in_idx = n + k
+            delay_ms = max(0, int(round(float(tr["start_sec"]) * 1000)))
+            lbl = f"narr{k}"
+            parts.append(
+                f"[{in_idx}:a]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+                f"adelay={delay_ms}|{delay_ms}[{lbl}]"
+            )
+            narr_labels.append(f"[{lbl}]")
+        if len(narr_labels) == 1:
+            parts.append(f"{narr_labels[0]}anull[anarr]")
+        else:
+            parts.append(
+                f"{''.join(narr_labels)}amix=inputs={len(narr_labels)}:duration=longest:dropout_transition=0:normalize=0[anarr]"
+            )
+        parts.append(
+            "[abg_ducked][anarr]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.95,aresample={TARGET_AUDIO_RATE}[aout]"
+        )
+
+    segment_windows = compute_segment_windows(
+        durations,
+        crossfade_sec=cf,
+        loop_mode=effective_loop_mode,
+        loop_fade_sec=lf if effective_loop_mode != "none" else 0.0,
+        speed_factor=speed,
+    )
 
     return {
         "filter_complex": ";".join(parts),
@@ -375,7 +978,54 @@ def build_filter_complex(
         "stitched_duration_sec": round(stitched_dur, 3),
         "speed_factor": round(speed, 4),
         "expected_duration_sec": round(expected_dur, 3),
+        "segment_windows": segment_windows,
+        "duck_expression": duck_expr,
     }
+
+
+def extract_preview_frames(video_path, preview_dir, narration_tracks=None, count=3):
+    """검수용 미리보기 캡처 이미지(기본 3장) 추출."""
+    os.makedirs(preview_dir, exist_ok=True)
+    ffmpeg_bin = find_ffmpeg()
+    info = probe_media(video_path)
+    total_dur = max(0.5, float(info["duration"]))
+
+    timestamps = []
+    if narration_tracks:
+        picks = sorted({0, len(narration_tracks) // 2, len(narration_tracks) - 1})[:count]
+        for idx in picks:
+            tr = narration_tracks[idx]
+            mid = (float(tr["start_sec"]) + float(tr["end_sec"])) * 0.5
+            timestamps.append(max(0.1, min(total_dur - 0.1, mid)))
+    while len(timestamps) < count:
+        frac = (len(timestamps) + 1) / (count + 1)
+        timestamps.append(round(total_dur * frac, 2))
+
+    saved = []
+    for k, ts in enumerate(timestamps[:count], start=1):
+        out_png = os.path.join(preview_dir, f"preview_{k}.png")
+        p = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{ts:.2f}",
+                "-i",
+                video_path,
+                "-frames:v",
+                "1",
+                out_png,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"미리보기 캡처 실패({ts:.2f}s): {p.stderr[-300:]}")
+        saved.append(out_png)
+    return saved
 
 
 def merge_clips(
@@ -386,10 +1036,23 @@ def merge_clips(
     loop_fade_sec=DEFAULT_LOOP_FADE_SEC,
     loop_mode="crossfade",
     max_duration_sec=MAX_DURATION_SEC,
+    narration=None,
+    voice=DEFAULT_TTS_VOICE,
+    duck_db=DEFAULT_DUCK_DB,
+    max_narration_speed=MAX_NARRATION_SPEED,
+    subtitle_max_chars=SUBTITLE_MAX_CHARS,
+    tts_fn=None,
+    preview_dir=None,
 ):
-    """7개 클립을 합쳐 720x1280 루프 쇼츠 MP4 파일로 저장하고 결과 메타정보를 반환."""
+    """7개 클립을 합쳐 1080x1920 루프 쇼츠(+선택 내레이션·자막) MP4 파일로 저장하고 결과 메타정보를 반환."""
     infos = [probe_media(p) for p in clips]
-    plan = build_filter_complex(
+    narration_lines = normalize_narration(narration)
+    if narration_lines and len(narration_lines) != len(clips):
+        raise ValueError(
+            f"narration 항목 수({len(narration_lines)})는 클립 수({len(clips)})와 같아야 합니다."
+        )
+
+    base_plan = build_filter_complex(
         infos,
         crossfade_sec=crossfade_sec,
         loop=loop,
@@ -397,44 +1060,93 @@ def merge_clips(
         loop_mode=loop_mode,
         max_duration_sec=max_duration_sec,
     )
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    ffmpeg_bin = find_ffmpeg()
-    cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-    for p in clips:
-        cmd += ["-i", p]
-    cmd += [
-        "-filter_complex",
-        plan["filter_complex"],
-        "-map",
-        "[vout]",
-        "-map",
-        "[aout]",
-        "-t",
-        f"{max_duration_sec:.2f}",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        "20",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-ar",
-        str(TARGET_AUDIO_RATE),
-        "-ac",
-        "2",
-        output_path,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg 합치기 실패: {proc.stderr[-600:]}")
+
+    with tempfile.TemporaryDirectory(prefix="timelapse_narr_") as work_dir:
+        narration_tracks = []
+        ass_path = None
+        if any(line.strip() for line in narration_lines):
+            narration_tracks = prepare_narration_tracks(
+                narration_lines,
+                base_plan["segment_windows"],
+                work_dir=work_dir,
+                voice=voice,
+                max_speed=max_narration_speed,
+                tts_fn=tts_fn,
+            )
+            if narration_tracks:
+                ass_path = os.path.join(work_dir, "timelapse_subtitles.ass")
+                write_timelapse_ass(
+                    ass_path,
+                    narration_tracks,
+                    width=TARGET_WIDTH,
+                    height=TARGET_HEIGHT,
+                    max_chars=subtitle_max_chars,
+                )
+
+        plan = build_filter_complex(
+            infos,
+            crossfade_sec=crossfade_sec,
+            loop=loop,
+            loop_fade_sec=loop_fade_sec,
+            loop_mode=loop_mode,
+            max_duration_sec=max_duration_sec,
+            narration_tracks=narration_tracks,
+            ass_path=ass_path,
+            duck_db=duck_db,
+        )
+
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        ffmpeg_bin = find_ffmpeg()
+        cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+        for p in clips:
+            cmd += ["-i", p]
+        for tr in narration_tracks:
+            cmd += ["-i", tr["audio_path"]]
+        cmd += [
+            "-filter_complex",
+            plan["filter_complex"],
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-t",
+            f"{max_duration_sec:.2f}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            str(TARGET_AUDIO_RATE),
+            "-ac",
+            "2",
+            output_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg 합치기 실패: {proc.stderr[-600:]}")
+
     out_info = probe_media(output_path)
+    previews = []
+    if preview_dir:
+        previews = extract_preview_frames(output_path, preview_dir, narration_tracks=narration_tracks)
+
+    engines = sorted({tr["engine"] for tr in narration_tracks})
+    voices = sorted({tr["voice"] for tr in narration_tracks})
+    narr_summary = [
+        {k: v for k, v in tr.items() if k != "audio_path"}
+        for tr in narration_tracks
+    ]
+
     return {
         "output": output_path,
         "width": out_info["width"],
@@ -447,6 +1159,13 @@ def merge_clips(
         "loop_mode": plan["loop_mode"],
         "loop_fade_sec": plan["loop_fade_sec"],
         "speed_factor": plan["speed_factor"],
+        "has_narration": bool(narration_tracks),
+        "has_subtitles": bool(ass_path),
+        "duck_db": float(duck_db) if narration_tracks else None,
+        "tts_engines": engines,
+        "tts_voices": voices,
+        "narration_segments": narr_summary,
+        "previews": previews,
     }
 
 
@@ -502,8 +1221,17 @@ def upload_to_showit(video_path, job, dry_run=False):
     return res
 
 
-def process_folder(input_dir, output_path=None, job_path=None, dry_run=False, crossfade_override=None):
-    """폴더 1개를 읽어 합치기 + ShowIt 비공개 업로드(또는 dry-run)까지 수행."""
+def process_folder(
+    input_dir,
+    output_path=None,
+    job_path=None,
+    dry_run=False,
+    crossfade_override=None,
+    voice_override=None,
+    preview_dir=None,
+    tts_fn=None,
+):
+    """폴더 1개를 읽어 합치기(+영어 내레이션·자막) + ShowIt 비공개 업로드(또는 dry-run)까지 수행."""
     clips = discover_clips(input_dir)
     job = load_job(input_dir, job_path=job_path)
     crossfade = job["crossfade_sec"] if crossfade_override is None else float(crossfade_override)
@@ -522,6 +1250,13 @@ def process_folder(input_dir, output_path=None, job_path=None, dry_run=False, cr
         loop_fade_sec=job["loop_fade_sec"],
         loop_mode=job["loop_mode"],
         max_duration_sec=job["max_duration_sec"],
+        narration=job.get("narration"),
+        voice=voice_override or job.get("voice") or DEFAULT_TTS_VOICE,
+        duck_db=job.get("duck_db", DEFAULT_DUCK_DB),
+        max_narration_speed=job.get("max_narration_speed", MAX_NARRATION_SPEED),
+        subtitle_max_chars=job.get("subtitle_max_chars", SUBTITLE_MAX_CHARS),
+        tts_fn=tts_fn,
+        preview_dir=preview_dir,
     )
     upload_res = upload_to_showit(output_path, job, dry_run=dry_run)
     return {"job": {"id": job["id"], "title": job["title"]}, "render": render_res, "upload": upload_res}
@@ -529,12 +1264,14 @@ def process_folder(input_dir, output_path=None, job_path=None, dry_run=False, cr
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="8초 9:16 타임랩스 클립 7개(clip_0~6.mp4)를 루프 쇼츠 1편으로 합치고 ShowIt 채널에 비공개 업로드합니다."
+        description="8초 9:16 타임랩스 클립 7개(clip_0~6.mp4)를 영어 내레이션·자막 포함 1080x1920 루프 쇼츠로 합치고 ShowIt 채널에 비공개 업로드합니다."
     )
     parser.add_argument("input_dir", help="clip_0.mp4~clip_6.mp4와 job.json이 들어 있는 폴더 경로")
     parser.add_argument("-o", "--output", help="출력 MP4 파일 경로 (기본: <input_dir>/timelapse_<id>.mp4)")
     parser.add_argument("--job", help="job JSON 파일 경로 (기본: <input_dir>/job.json 또는 유일한 *.json)")
     parser.add_argument("--crossfade", type=float, default=None, help="클립 이음새 크로스페이드 길이(0.0~0.2초)")
+    parser.add_argument("--voice", default=None, help=f"영어 TTS 음성 이름 (기본: {DEFAULT_TTS_VOICE})")
+    parser.add_argument("--preview-dir", default=None, help="검수용 미리보기 캡처 3장을 저장할 폴더 경로")
     parser.add_argument("--dry-run", action="store_true", help="영상을 합치기만 하고 업로드는 실행하지 않음")
     args = parser.parse_args(argv)
 
@@ -544,6 +1281,8 @@ def main(argv=None):
         job_path=args.job,
         dry_run=args.dry_run,
         crossfade_override=args.crossfade,
+        voice_override=args.voice,
+        preview_dir=args.preview_dir,
     )
     print("TIMELAPSE_RESULT " + json.dumps(result, ensure_ascii=False))
     return result
