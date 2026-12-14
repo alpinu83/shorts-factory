@@ -1,0 +1,30 @@
+{
+  "id": "ep001",
+  "title": "Building a Research Station Inside an Arctic Ice Cliff | AI Concept Timelapse",
+  "description": "AI-generated concept timelapse. Not a real construction project.\n\nWhy build on legs? A heated building sitting directly on ice slowly melts what holds it up, and snow piles up against it. Raising it lets wind carry snow underneath and keeps the heat away from the ice. Modules are built off-site so the outdoor work fits a short summer window.",
+  "hashtags": [
+    "#timelapse",
+    "#engineering",
+    "#AIvideo",
+    "#Shorts"
+  ],
+  "narration": [
+    "How do you build a research station where the wind can bury a house overnight? You dig into the cliff.",
+    "Crews cut a pocket into the ice wall, a shield from the worst storms.",
+    "But they don't build on the ice. Steel legs go straight down into the rock.",
+    "Why the gap? A warm building on ice melts its own foundation. Raised up, the wind blows snow underneath instead of piling it up.",
+    "The rooms arrive as ready-made modules, because the building season here is short.",
+    "Panels, windows, wind turbines. Then the lights come on.",
+    "A home for scientists, tucked inside the ice. Would you spend a winter here?"
+  ],
+  "voice": "en-US-AndrewNeural",
+  "duck_db": -12.0,
+  "max_narration_speed": 1.15,
+  "subtitle_max_chars": 32,
+  "loop": true,
+  "crossfade_sec": 0.15,
+  "loop_fade_sec": 0.5,
+  "loop_mode": "crossfade",
+  "max_duration_sec": 60.0,
+  "category_id": "28"
+}

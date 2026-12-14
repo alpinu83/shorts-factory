@@ -5,11 +5,14 @@
 (Windows 등에서 ffmpeg가 PATH에 없으면 FFMPEG_BIN 환경변수로 지정)
 """
 import json
+import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
@@ -61,6 +64,46 @@ def _make_dummy_clip(path, duration=2.0, width=720, height=1280, color="0x112233
         raise RuntimeError(f"더미 클립 생성 실패: {p.stderr[-300:]}")
 
 
+def _make_dummy_speech_wav(path, duration=2.0, freq=660):
+    ffmpeg = make_timelapse.find_ffmpeg()
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency={freq}:sample_rate=48000:duration={duration}",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        path,
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"더미 음성 생성 실패: {p.stderr[-300:]}")
+
+
+def _wav_rms_db(wav_path, start_sec, end_sec):
+    with wave.open(wav_path, "rb") as wf:
+        sr = wf.getframerate()
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        assert sw == 2
+        wf.setpos(int(start_sec * sr))
+        nframes = int((end_sec - start_sec) * sr)
+        raw = wf.readframes(nframes)
+    samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+    if not samples:
+        return -120.0
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    rms = math.sqrt(mean_sq) / 32768.0
+    return 20.0 * math.log10(max(rms, 1e-9))
+
+
 class TimelapseUnitTest(unittest.TestCase):
     def test_description_always_starts_with_ai_disclaimer(self):
         job = {
@@ -105,15 +148,141 @@ class TimelapseUnitTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_timelapse.load_job(td)
 
-            # 정상 job.json 로드
+            # narration이 배열이 아니면 오류
             with open(bad_job, "w", encoding="utf-8") as f:
-                json.dump({"title": "Good Timelapse", "hashtags": ["#ai", "#Shorts"], "loop": True}, f)
+                json.dump({"title": "Bad Narr", "narration": "not a list"}, f)
+            with self.assertRaises(ValueError):
+                make_timelapse.load_job(td)
+
+            # max_narration_speed 1.15 초과 시 오류
+            with open(bad_job, "w", encoding="utf-8") as f:
+                json.dump({"title": "Bad Speed", "max_narration_speed": 1.3}, f)
+            with self.assertRaises(ValueError):
+                make_timelapse.load_job(td)
+
+            # 정상 job.json 로드 (narration 배열 포함)
+            with open(bad_job, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "title": "Good Timelapse",
+                        "hashtags": ["#ai", "#Shorts"],
+                        "narration": [f"Line {i}" for i in range(7)],
+                        "loop": True,
+                    },
+                    f,
+                )
             loaded = make_timelapse.load_job(td)
             self.assertEqual(loaded["title"], "Good Timelapse")
             self.assertTrue(loaded["loop"])
             self.assertEqual(loaded["crossfade_sec"], make_timelapse.DEFAULT_CROSSFADE_SEC)
+            self.assertEqual(len(loaded["narration"]), 7)
+            self.assertEqual(loaded["duck_db"], -12.0)
+            self.assertEqual(loaded["max_narration_speed"], 1.15)
+            self.assertEqual(loaded["subtitle_max_chars"], 32)
 
-    def test_filter_complex_7x8s_no_text_and_under_60s(self):
+    def test_ep001_job_file_valid_with_7_narration_lines(self):
+        ep001_path = os.path.join(os.path.dirname(__file__), "..", "jobs", "timelapse", "ep001.json")
+        self.assertTrue(os.path.isfile(ep001_path))
+        with open(ep001_path, encoding="utf-8") as f:
+            raw = json.load(f)
+        self.assertNotIn("narration_note", raw)
+        loaded = make_timelapse.load_job(os.path.dirname(ep001_path), job_path=ep001_path)
+        self.assertEqual(loaded["id"], "ep001")
+        self.assertIn("AI Concept Timelapse", loaded["title"])
+        self.assertTrue(loaded["description"].startswith(make_timelapse.AI_DISCLAIMER_LINE))
+        self.assertEqual(loaded["hashtags"], ["#timelapse", "#engineering", "#AIvideo", "#Shorts"])
+        self.assertEqual(len(loaded["narration"]), 7)
+        for line in loaded["narration"]:
+            self.assertTrue(line.strip())
+            wrapped = make_timelapse.wrap_subtitle_lines(line, max_chars=loaded["subtitle_max_chars"])
+            self.assertGreaterEqual(len(wrapped), 1)
+            for seg in wrapped:
+                self.assertLessEqual(len(seg), loaded["subtitle_max_chars"])
+
+    def test_wrap_subtitle_lines_respects_32_chars_and_balances(self):
+        short = "Ice cliff anchors are set."
+        self.assertEqual(make_timelapse.wrap_subtitle_lines(short, 32), [short])
+
+        two_line = "Survey crews anchor to a sheer Arctic ice cliff."
+        wrapped = make_timelapse.wrap_subtitle_lines(two_line, 32)
+        self.assertEqual(len(wrapped), 2)
+        for line in wrapped:
+            self.assertLessEqual(len(line), 32)
+        # 두 줄 길이가 균형 있게 나뉘어야 함
+        self.assertLessEqual(abs(len(wrapped[0]) - len(wrapped[1])), 10)
+
+        long_text = (
+            "Thermal borers carve deep tunnels directly into the ancient Arctic glacier "
+            "while titanium ribs lock into place."
+        )
+        wrapped_long = make_timelapse.wrap_subtitle_lines(long_text, 32)
+        self.assertGreaterEqual(len(wrapped_long), 3)
+        for line in wrapped_long:
+            self.assertLessEqual(len(line), 32)
+
+    def test_write_timelapse_ass_style_and_events(self):
+        tracks = [
+            {
+                "index": 0,
+                "text": "Survey crews anchor to a sheer Arctic ice cliff before the first cut.",
+                "window_start_sec": 0.0,
+                "window_end_sec": 7.35,
+                "start_sec": 0.15,
+                "end_sec": 4.2,
+            },
+            {
+                "index": 1,
+                "text": "Thermal borers carve deep entry tunnels.",
+                "window_start_sec": 7.35,
+                "window_end_sec": 15.2,
+                "start_sec": 7.5,
+                "end_sec": 10.8,
+            },
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = os.path.join(td, "test.ass")
+            make_timelapse.write_timelapse_ass(ass_path, tracks, width=1080, height=1920, max_chars=32)
+            with open(ass_path, encoding="utf-8") as f:
+                content = f.read()
+        self.assertIn("PlayResX: 1080", content)
+        self.assertIn("PlayResY: 1920", content)
+        # 굵은(-1) 흰 글씨(&H00FFFFFF) + 검은 테두리(&H00000000) + 하단 3분의 1 위(MarginV=640)
+        self.assertIn("&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,", content)
+        self.assertIn(",2,60,60,640,1", content)
+        dialogue_lines = [ln for ln in content.splitlines() if ln.startswith("Dialogue:")]
+        self.assertGreaterEqual(len(dialogue_lines), 2)
+        # 모든 자막 줄이 32자 이하인지 확인
+        for dl in dialogue_lines:
+            body = dl.split(",,", 2)[-1]
+            for seg_line in body.split("\\N"):
+                self.assertLessEqual(len(seg_line), 32)
+
+    def test_compute_segment_windows_7x8s(self):
+        windows = make_timelapse.compute_segment_windows(
+            [8.0] * 7,
+            crossfade_sec=0.15,
+            loop_mode="crossfade",
+            loop_fade_sec=0.5,
+            speed_factor=1.0,
+        )
+        self.assertEqual(len(windows), 7)
+        self.assertEqual(windows[0][0], 0.0)
+        self.assertAlmostEqual(windows[0][1], 7.35, places=2)
+        self.assertAlmostEqual(windows[1][0], 7.35, places=2)
+        self.assertAlmostEqual(windows[1][1], 15.2, places=2)
+        self.assertAlmostEqual(windows[-1][1], 54.6, places=2)
+        # 구간이 겹치지 않고 단조 증가해야 함
+        for i in range(1, len(windows)):
+            self.assertAlmostEqual(windows[i][0], windows[i - 1][1], places=3)
+
+    def test_build_ducking_expression_targets_minus_12db(self):
+        expr = make_timelapse.build_ducking_expression([(1.0, 4.0), (8.0, 12.0)], duck_db=-12.0, ramp_sec=0.2)
+        # 1 - 10^(-12/20) ≈ 0.7488
+        self.assertIn("1-0.7488*min(1,", expr)
+        self.assertIn("between(t,1.000,4.000)", expr)
+        self.assertIn("between(t,8.000,12.000)", expr)
+
+    def test_filter_complex_7x8s_no_text_when_no_narration_and_under_60s(self):
         infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
         plan = make_timelapse.build_filter_complex(infos, crossfade_sec=0.15, loop=True, loop_fade_sec=0.5)
         fc = plan["filter_complex"]
@@ -121,12 +290,35 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertLessEqual(plan["expected_duration_sec"], 60.0)
         self.assertAlmostEqual(plan["expected_duration_sec"], 54.6, places=1)
         self.assertEqual(plan["loop_mode"], "crossfade")
-        self.assertIn("scale=720:1280", fc)
+        self.assertIn("scale=1080:1920", fc)
         self.assertIn("xfade=transition=fade", fc)
         self.assertIn("acrossfade=", fc)
-        # 화면 안 글자 금지
+        # narration이 없으면 화면 안 글자 없음
         self.assertNotIn("drawtext", fc)
         self.assertNotIn("subtitles", fc)
+
+    def test_filter_complex_with_narration_and_subtitles(self):
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        tracks = [
+            {"index": 0, "start_sec": 0.15, "end_sec": 4.5, "audio_path": "n0.wav"},
+            {"index": 1, "start_sec": 7.5, "end_sec": 12.0, "audio_path": "n1.wav"},
+        ]
+        plan = make_timelapse.build_filter_complex(
+            infos,
+            crossfade_sec=0.15,
+            loop=True,
+            loop_fade_sec=0.5,
+            narration_tracks=tracks,
+            ass_path="/tmp/sub.ass",
+            duck_db=-12.0,
+        )
+        fc = plan["filter_complex"]
+        self.assertIn("subtitles=filename=", fc)
+        self.assertIn("volume='1-0.7488*min(1,", fc)
+        self.assertIn(":eval=frame[abg_ducked]", fc)
+        self.assertIn("adelay=150|150", fc)
+        self.assertIn("adelay=7500|7500", fc)
+        self.assertIn("[abg_ducked][anarr]amix=inputs=2", fc)
 
     def test_filter_complex_speeds_up_over_60s(self):
         infos = [{"duration": 10.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
@@ -195,7 +387,7 @@ class TimelapseUnitTest(unittest.TestCase):
                 self.assertEqual(kwargs["env_prefix"], "SHOWIT_YT_")
                 self.assertEqual(kwargs["expected_channel_id"], "UC5YJI9-LqtowXULE0_wclvg")
 
-    def test_make_timelapse_source_guards_privacy_and_no_text(self):
+    def test_make_timelapse_source_guards_privacy_and_no_paid_tts(self):
         path = os.path.join(os.path.dirname(__file__), "..", "scripts", "make_timelapse.py")
         with open(path, encoding="utf-8") as f:
             src = f.read()
@@ -203,8 +395,9 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertNotIn('privacy="public"', src)
         self.assertNotIn('privacy="unlisted"', src)
         self.assertNotIn("SHORTS_PUBLISH_APPROVED", src)
-        self.assertNotIn("drawtext=", src)
-        self.assertNotIn("subtitles=", src)
+        # 유료 TTS API 금지 가드
+        self.assertNotIn("elevenlabs", src.lower())
+        self.assertNotIn("openai.audio", src.lower())
 
 
 @unittest.skipUnless(_has_ffmpeg(), "ffmpeg가 설치되어 있지 않아 더미 클립 합치기 시험을 건너뜀")
@@ -236,7 +429,7 @@ class TimelapseFFmpegIntegrationTest(unittest.TestCase):
                     f,
                 )
 
-            # 1) 기본 합치기 (7 × 2.0s - 6×0.15s - 0.5s ≈ 12.6s, 720×1280, 오디오 포함, dry-run)
+            # 1) 기본 합치기 (narration 없음: 1080×1920, 오디오 포함, dry-run)
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("SHOWIT_YT_REFRESH_TOKEN", None)
                 out_path = os.path.join(td, "merged_default.mp4")
@@ -244,9 +437,11 @@ class TimelapseFFmpegIntegrationTest(unittest.TestCase):
 
             r = res["render"]
             self.assertTrue(os.path.isfile(out_path))
-            self.assertEqual(r["width"], 720)
-            self.assertEqual(r["height"], 1280)
+            self.assertEqual(r["width"], 1080)
+            self.assertEqual(r["height"], 1920)
             self.assertTrue(r["has_audio"])
+            self.assertFalse(r["has_narration"])
+            self.assertFalse(r["has_subtitles"])
             self.assertEqual(r["clip_count"], 7)
             self.assertEqual(r["speed_factor"], 1.0)
             self.assertLessEqual(r["duration_sec"], 60.0)
@@ -270,12 +465,138 @@ class TimelapseFFmpegIntegrationTest(unittest.TestCase):
                 loop_fade_sec=0.5,
                 max_duration_sec=10.0,
             )
-            self.assertEqual(r_fast["width"], 720)
-            self.assertEqual(r_fast["height"], 1280)
+            self.assertEqual(r_fast["width"], 1080)
+            self.assertEqual(r_fast["height"], 1920)
             self.assertTrue(r_fast["has_audio"])
             self.assertGreater(r_fast["speed_factor"], 1.0)
             self.assertLessEqual(r_fast["duration_sec"], 10.0)
             self.assertGreaterEqual(r_fast["duration_sec"], 9.0)
+
+    def test_merge_7_clips_with_narration_speed_cap_subtitles_and_previews(self):
+        # 7개 3.0초 검은 화면 클립 + 가변 길이 더미 음성으로
+        # 1) 정상 구간(speed=1.0), 2) 약간 넘치는 구간(1.0 < speed <= 1.15), 3) 크게 넘치는 구간(speed=1.15 상한) 검증
+        speech_durs = [1.4, 2.75, 4.2, 1.8, 2.65, 1.5, 1.6]
+        lines = [
+            "Survey crews anchor to a sheer Arctic ice cliff.",
+            "Thermal borers carve deep entry tunnels straight into the glacier.",
+            "Reinforced titanium ribs lock into the glacier wall to hold back shifting ice.",
+            "Heated habitat modules slide into place.",
+            "Panoramic thermal glass panels ignite across the frozen cliffside.",
+            "Wind turbines crown the ridge.",
+            "An impossible Arctic base glows at night.",
+        ]
+        call_idx = {"i": 0}
+
+        def fake_tts(text, out_prefix, voice):
+            idx = call_idx["i"]
+            call_idx["i"] += 1
+            wav_path = f"{out_prefix}.wav"
+            _make_dummy_speech_wav(wav_path, duration=speech_durs[idx], freq=520 + idx * 40)
+            return {"path": wav_path, "engine": "mock-tts", "voice": voice}
+
+        with tempfile.TemporaryDirectory() as td:
+            for i in range(7):
+                _make_dummy_clip(
+                    os.path.join(td, f"clip_{i}.mp4"),
+                    duration=3.0,
+                    width=720,
+                    height=1280,
+                    color="0x000000",
+                    freq=220,
+                )
+            with open(os.path.join(td, "job.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "id": "narr_test",
+                        "title": "Narration Test Timelapse",
+                        "description": "Black screen narration & subtitle test.",
+                        "hashtags": ["#timelapse", "#Shorts"],
+                        "narration": lines,
+                        "voice": "en-US-AndrewNeural",
+                        "duck_db": -12.0,
+                        "max_narration_speed": 1.15,
+                        "subtitle_max_chars": 32,
+                        "loop": True,
+                        "crossfade_sec": 0.15,
+                        "loop_fade_sec": 0.5,
+                    },
+                    f,
+                )
+
+            out_path = os.path.join(td, "out_narr.mp4")
+            preview_dir = os.path.join(td, "previews")
+            res = make_timelapse.process_folder(
+                td,
+                output_path=out_path,
+                dry_run=True,
+                preview_dir=preview_dir,
+                tts_fn=fake_tts,
+            )
+
+            r = res["render"]
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(r["width"], 1080)
+            self.assertEqual(r["height"], 1920)
+            self.assertTrue(r["has_audio"])
+            self.assertTrue(r["has_narration"])
+            self.assertTrue(r["has_subtitles"])
+            self.assertEqual(r["duck_db"], -12.0)
+            self.assertEqual(r["tts_engines"], ["mock-tts"])
+            self.assertEqual(r["tts_voices"], ["en-US-AndrewNeural"])
+            self.assertEqual(len(r["previews"]), 3)
+            for p_img in r["previews"]:
+                self.assertTrue(os.path.isfile(p_img))
+                self.assertGreater(os.path.getsize(p_img), 1000)
+
+            segs = r["narration_segments"]
+            self.assertEqual(len(segs), 7)
+            # 구간 0(1.4s): 여유 있으므로 배속 1.0 유지
+            self.assertEqual(segs[0]["speed_factor"], 1.0)
+            self.assertFalse(segs[0]["clamped_at_max_speed"])
+            # 구간 1(2.75s > slot ~2.55s): 1.0 초과 1.15 이하로만 살짝 속도 올림
+            self.assertGreater(segs[1]["speed_factor"], 1.0)
+            self.assertLessEqual(segs[1]["speed_factor"], 1.15)
+            self.assertFalse(segs[1]["clamped_at_max_speed"])
+            # 구간 2(4.2s): 1.15배 상한에 걸리고 구간 끝을 넘지 않음
+            self.assertEqual(segs[2]["speed_factor"], 1.15)
+            self.assertTrue(segs[2]["clamped_at_max_speed"])
+            for seg in segs:
+                self.assertLessEqual(seg["speed_factor"], 1.15)
+                self.assertGreaterEqual(seg["start_sec"], seg["window_start_sec"])
+                self.assertLessEqual(seg["end_sec"], seg["window_end_sec"])
+
+    def test_ambient_ducking_drops_by_about_12db(self):
+        ffmpeg = make_timelapse.find_ffmpeg()
+        expr = make_timelapse.build_ducking_expression([(2.0, 5.0)], duck_db=-12.0, ramp_sec=0.2)
+        with tempfile.TemporaryDirectory() as td:
+            wav_out = os.path.join(td, "ducked.wav")
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=7.0",
+                "-af",
+                f"volume='{expr}':eval=frame",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                wav_out,
+            ]
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr[-300:])
+            db_before = _wav_rms_db(wav_out, 0.3, 1.5)
+            db_during = _wav_rms_db(wav_out, 2.3, 4.7)
+            db_after = _wav_rms_db(wav_out, 5.5, 6.7)
+            drop_before = db_before - db_during
+            drop_after = db_after - db_during
+            self.assertAlmostEqual(drop_before, 12.0, delta=0.8)
+            self.assertAlmostEqual(drop_after, 12.0, delta=0.8)
 
 
 if __name__ == "__main__":
