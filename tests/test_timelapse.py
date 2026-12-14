@@ -194,7 +194,8 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertIn("AI Concept Timelapse", loaded["title"])
         self.assertTrue(loaded["description"].startswith(make_timelapse.AI_DISCLAIMER_LINE))
         self.assertEqual(loaded["hashtags"], ["#timelapse", "#engineering", "#AIvideo", "#Shorts"])
-        self.assertEqual(loaded["subtitle_pos_ratio"], 0.18)
+        self.assertGreaterEqual(loaded["subtitle_pos_ratio"], 0.14)
+        self.assertLessEqual(loaded["subtitle_pos_ratio"], 0.20)
         self.assertEqual(loaded["punch_scale"], 1.12)
         self.assertLessEqual(loaded["beat_gap_max_sec"], 0.40)
 

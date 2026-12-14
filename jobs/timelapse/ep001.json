@@ -55,9 +55,9 @@
       "callout": {
         "text": "STEEL LEGS → BEDROCK",
         "kind": "label",
-        "x_ratio": 0.44,
-        "y_ratio": 0.28,
-        "target_y_ratio": 0.65,
+        "x_ratio": 0.56,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.7,
         "duration_sec": 1.8
       }
     },
@@ -67,9 +67,9 @@
       "callout": {
         "text": "AIR GAP ≈ 2 m (concept)",
         "kind": "label",
-        "x_ratio": 0.42,
-        "y_ratio": 0.28,
-        "target_y_ratio": 0.66,
+        "x_ratio": 0.55,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.67,
         "duration_sec": 1.8
       }
     },
@@ -81,7 +81,7 @@
         "kind": "arrow",
         "direction": "right",
         "x_ratio": 0.36,
-        "y_ratio": 0.28,
+        "y_ratio": 0.25,
         "target_y_ratio": 0.68,
         "duration_sec": 1.8
       }
@@ -92,9 +92,9 @@
       "callout": {
         "text": "PREFAB MODULES",
         "kind": "label",
-        "x_ratio": 0.44,
-        "y_ratio": 0.28,
-        "target_y_ratio": 0.56,
+        "x_ratio": 0.58,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.58,
         "duration_sec": 1.8
       }
     },
@@ -148,7 +148,7 @@
   "duck_db": -12.0,
   "max_narration_speed": 1.15,
   "subtitle_max_chars": 32,
-  "subtitle_pos_ratio": 0.18,
+  "subtitle_pos_ratio": 0.15,
   "punch_scale": 1.12,
   "beat_gap_max_sec": 0.4,
   "loop": true,
