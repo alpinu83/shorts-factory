@@ -444,6 +444,20 @@ jobs:
               "capture_40s.png": t40,
               "capture_end.png": end_ts,
           }
+          callout_captures = {}
+          callout_idx = 0
+          for seg in render.get("narration_segments") or []:
+              co = seg.get("callout")
+              if not co:
+                  continue
+              callout_idx += 1
+              c_start = float(seg["start_sec"])
+              c_dur = float(co.get("duration_sec", 1.8))
+              c_mid = round(min(max(0.1, c_start + c_dur * 0.45), max(0.1, total_dur - 0.2)), 2)
+              fname = f"callout_{callout_idx}.png"
+              grab_frame(mp4_path, c_mid, os.path.join(artifact_dir, "previews", fname))
+              callout_captures[fname] = {"ts": c_mid, "text": co.get("display_text") or co.get("text")}
+          result["callout_captures"] = callout_captures
           with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
               json.dump(result, f, ensure_ascii=False, indent=2)
 

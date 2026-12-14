@@ -10,8 +10,8 @@
   4) job JSON에 beats 배열([{clip, text, callout}])이 있으면(v2 모드):
      - 한 클립 안 비트들을 순서대로 이어 읽기(비트 사이 공백 0.4초 이하), 클립 길이 초과 시 최대 1.15배까지만 가속(그래도 넘치면 자르지 않고 실패)
      - 비트 시작마다 가운데 아래쪽 기준 1.0 ↔ punch_scale(기본 1.12) 하드컷 전환(줌 애니메이션·흔들림 없음)
-     - callout(label/arrow)이 있으면 해당 비트 동안 1.5~2초, 화면 30~45% 구간에 흰 대문자 + 얇은 선/화살표(FFmpeg drawtext/drawbox)
-     - 비트 단위 ASS 자막을 화면 높이 약 65% 위치(subtitle_pos_ratio=0.65)에 32자 균형 줄바꿈으로 합성
+     - callout(label/arrow)이 있으면 해당 비트 동안 1.5~2초, 위쪽 하늘 자리(25~32%, 기본 0.28)에 흰 대문자 + 아래 대상까지 얇은 지시선/화살표(FFmpeg drawtext/drawbox)
+     - 비트 단위 ASS 자막을 위쪽 하늘 자리(기본 subtitle_pos_ratio=0.18, 블록 가운데 기준, 위 8%·아래 20%·오른쪽 12% 회피)에 1줄 우선·최대 2줄·32자 균형 줄바꿈으로 합성
   5) beats가 없고 narration 배열(구간별 영어 1줄)이 있으면 기존 7줄 방식(하위 호환)으로 동작
   6) 내레이션 구간 동안 Veo 현장 소리를 -12dB 안팎으로 부드럽게 낮춤(덕킹)
   7) 기존 youtube_upload.py를 재사용해 ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시(containsSyntheticMedia=true)로 업로드.
@@ -51,12 +51,19 @@ SEGMENT_PAD_START_SEC = 0.15
 SEGMENT_PAD_END_SEC = 0.15
 
 SUBTITLE_MAX_CHARS = 32
-SUBTITLE_FONT_SIZE = 56
-SUBTITLE_MARGIN_L = 60
-SUBTITLE_MARGIN_R = 60
-SUBTITLE_MARGIN_V = 640  # 1920px 세로의 하단 3분의 1(640px) 바로 위
-DEFAULT_SUBTITLE_POS_RATIO = 0.65  # 화면 높이 65% 위치 (MarginV = height * (1 - 0.65) = 672)
-SUBTITLE_OUTLINE = 6
+SUBTITLE_MAX_LINES = 2
+SUBTITLE_FONT_SIZE = 48  # 기존 56px 대비 약 15% 축소
+SUBTITLE_LINE_HEIGHT_RATIO = 1.25
+TOP_SAFE_RATIO = 0.08     # 위 8% (유튜브 상단 버튼 자리)
+BOTTOM_SAFE_RATIO = 0.20  # 아래 20% (제목·설명 자리)
+RIGHT_SAFE_RATIO = 0.12   # 오른쪽 12% (좋아요·댓글 버튼 자리)
+SUBTITLE_MARGIN_L = 54
+SUBTITLE_MARGIN_R = 140   # 1080 * 0.12 = 129.6px 회피
+SUBTITLE_MARGIN_V = 280
+DEFAULT_SUBTITLE_POS_RATIO = 0.18  # 위쪽 하늘 자리 (자막 블록 가운데 기준, 위 8% 회피)
+MIN_SUBTITLE_POS_RATIO = 0.12
+MAX_SUBTITLE_POS_RATIO = 0.76
+SUBTITLE_OUTLINE = 5
 SUBTITLE_SHADOW = 2
 
 DEFAULT_PUNCH_SCALE = 1.12
@@ -68,12 +75,13 @@ DEFAULT_BEAT_GAP_MAX_SEC = 0.40
 MIN_BEAT_GAP_SEC = 0.08
 BEAT_EDGE_PAD_SEC = 0.05
 
-DEFAULT_CALLOUT_X_RATIO = 0.50
-DEFAULT_CALLOUT_Y_RATIO = 0.38  # 화면 높이 30~45% 구간 중앙
+DEFAULT_CALLOUT_X_RATIO = 0.44
+DEFAULT_CALLOUT_Y_RATIO = 0.28  # 위쪽 하늘 자리(자막 0.18과 겹치지 않는 25~32% 구간)
+DEFAULT_CALLOUT_TARGET_Y_RATIO = 0.56  # 가리키는 대상까지 내려가는 얇은 지시선 끝 높이
 DEFAULT_CALLOUT_DURATION_SEC = 1.80
 MIN_CALLOUT_DURATION_SEC = 0.50
 MAX_CALLOUT_DURATION_SEC = 4.00
-CALLOUT_FONT_SIZE = 38
+CALLOUT_FONT_SIZE = 34
 
 
 class BeatOverflowError(RuntimeError):
@@ -292,12 +300,21 @@ def normalize_callout(raw, beat_idx=0):
             f"beats[{beat_idx}].callout.direction은 down/up/left/right 중 하나여야 합니다: {direction!r}"
         )
 
+    target_y_ratio = None
+    if raw.get("target_y_ratio") is not None:
+        target_y_ratio = float(raw["target_y_ratio"])
+        if target_y_ratio < 0.15 or target_y_ratio > 0.78:
+            raise ValueError(
+                f"beats[{beat_idx}].callout.target_y_ratio는 0.15~0.78 범위여야 합니다: {target_y_ratio}"
+            )
+
     return {
         "text": text,
         "display_text": text.upper(),
         "kind": kind,
         "x_ratio": round(x_ratio, 4),
         "y_ratio": round(y_ratio, 4),
+        "target_y_ratio": round(target_y_ratio, 4) if target_y_ratio is not None else None,
         "duration_sec": round(duration_sec, 3),
         "direction": direction,
     }
@@ -408,8 +425,11 @@ def load_job(input_dir, job_path=None):
         raise ValueError(f"subtitle_max_chars는 16~48 범위여야 합니다: {subtitle_max_chars}")
 
     subtitle_pos_ratio = float(raw.get("subtitle_pos_ratio", DEFAULT_SUBTITLE_POS_RATIO))
-    if subtitle_pos_ratio < 0.20 or subtitle_pos_ratio > 0.90:
-        raise ValueError(f"subtitle_pos_ratio는 0.20~0.90 범위여야 합니다: {subtitle_pos_ratio}")
+    if subtitle_pos_ratio < MIN_SUBTITLE_POS_RATIO or subtitle_pos_ratio > MAX_SUBTITLE_POS_RATIO:
+        raise ValueError(
+            f"subtitle_pos_ratio는 {MIN_SUBTITLE_POS_RATIO:.2f}~{MAX_SUBTITLE_POS_RATIO:.2f} 범위여야 합니다: "
+            f"{subtitle_pos_ratio}"
+        )
 
     punch_scale = float(raw.get("punch_scale", DEFAULT_PUNCH_SCALE))
     if punch_scale < MIN_PUNCH_SCALE or punch_scale > MAX_PUNCH_SCALE:
@@ -626,6 +646,55 @@ def wrap_subtitle_lines(text, max_chars=SUBTITLE_MAX_CHARS):
     return lines
 
 
+def compute_subtitle_block_bounds(
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
+    line_count=SUBTITLE_MAX_LINES,
+    font_size=SUBTITLE_FONT_SIZE,
+    outline=SUBTITLE_OUTLINE,
+):
+    """자막 블록의 중심·여백·외곽 경계(px) 계산 (위 8%·아래 20%·오른쪽 12% 안전영역 보장)."""
+    w = int(width)
+    h = int(height)
+    ratio = float(DEFAULT_SUBTITLE_POS_RATIO if subtitle_pos_ratio is None else subtitle_pos_ratio)
+    if ratio < MIN_SUBTITLE_POS_RATIO or ratio > MAX_SUBTITLE_POS_RATIO:
+        raise ValueError(
+            f"subtitle_pos_ratio는 {MIN_SUBTITLE_POS_RATIO:.2f}~{MAX_SUBTITLE_POS_RATIO:.2f} 범위여야 합니다: {ratio}"
+        )
+
+    lines = max(1, min(SUBTITLE_MAX_LINES, int(line_count)))
+    top_safe_px = int(math.ceil(h * TOP_SAFE_RATIO))
+    bottom_safe_px = int(math.floor(h * (1.0 - BOTTOM_SAFE_RATIO)))
+    right_safe_px = int(math.floor(w * (1.0 - RIGHT_SAFE_RATIO)))
+
+    margin_r = max(SUBTITLE_MARGIN_R if w == TARGET_WIDTH else 0, w - right_safe_px + 10)
+    margin_l = max(40, min(SUBTITLE_MARGIN_L, int(round(w * 0.05))))
+    avail_w = max(120, w - margin_l - margin_r)
+    center_x = margin_l + avail_w // 2
+
+    block_h = int(round(lines * float(font_size) * SUBTITLE_LINE_HEIGHT_RATIO + 2.0 * float(outline)))
+    half_h = (block_h + 1) // 2
+    center_y = int(round(h * ratio))
+    center_y = max(top_safe_px + half_h + 4, min(bottom_safe_px - half_h - 4, center_y))
+
+    return {
+        "center_x": center_x,
+        "center_y": center_y,
+        "margin_l": margin_l,
+        "margin_r": margin_r,
+        "top_y": center_y - half_h,
+        "bottom_y": center_y + half_h,
+        "left_x": margin_l,
+        "right_x": w - margin_r,
+        "block_height": block_h,
+        "avail_width": avail_w,
+        "top_safe_px": top_safe_px,
+        "bottom_safe_px": bottom_safe_px,
+        "right_safe_px": right_safe_px,
+    }
+
+
 def write_timelapse_ass(
     ass_path,
     narration_tracks,
@@ -635,15 +704,17 @@ def write_timelapse_ass(
     font_name=None,
     subtitle_pos_ratio=None,
 ):
-    """1080x1920 화면 높이 약 65% 위치(기본 MarginV=672, 미지정 시 하위호환 640), 굵은 흰 글씨 + 검은 테두리 ASS 자막 생성."""
+    """위쪽 하늘 자리(기본 subtitle_pos_ratio=0.18, 블록 가운데 기준), 1줄 우선·최대 2줄, 굵은 흰 글씨 + 검은 테두리(배경 상자 없음) ASS 자막 생성."""
     font = font_name or default_subtitle_font()
-    if subtitle_pos_ratio is None:
-        margin_v = SUBTITLE_MARGIN_V
-    else:
-        ratio = float(subtitle_pos_ratio)
-        if ratio < 0.20 or ratio > 0.90:
-            raise ValueError(f"subtitle_pos_ratio는 0.20~0.90 범위여야 합니다: {ratio}")
-        margin_v = max(40, int(round(int(height) * (1.0 - ratio))))
+    ratio = DEFAULT_SUBTITLE_POS_RATIO if subtitle_pos_ratio is None else float(subtitle_pos_ratio)
+    style_bounds = compute_subtitle_block_bounds(
+        width=width,
+        height=height,
+        subtitle_pos_ratio=ratio,
+        line_count=SUBTITLE_MAX_LINES,
+        font_size=SUBTITLE_FONT_SIZE,
+        outline=SUBTITLE_OUTLINE,
+    )
     newline = "\\N"
     events = []
     for t_idx, tr in enumerate(narration_tracks):
@@ -653,8 +724,8 @@ def write_timelapse_ass(
         lines = wrap_subtitle_lines(text, max_chars=max_chars)
         if not lines:
             continue
-        # 1~3줄 문장은 한 화면에 온전히 보여주고, 4줄 이상 긴 문장만 2줄씩 분할
-        chunks = [lines] if len(lines) <= 3 else [lines[i:i + 2] for i in range(0, len(lines), 2)]
+        # 한 줄 우선, 한 화면 최대 2줄까지만 표시(3줄 이상은 2줄씩 분할)
+        chunks = [lines[i:i + SUBTITLE_MAX_LINES] for i in range(0, len(lines), SUBTITLE_MAX_LINES)]
         start = float(tr["start_sec"])
         win_end = float(tr["window_end_sec"])
         has_next = t_idx + 1 < len(narration_tracks)
@@ -674,9 +745,18 @@ def write_timelapse_ass(
         for idx, chunk in enumerate(chunks):
             c_dur = dur * (len("".join(chunk)) / total_chars)
             next_t = end if idx == len(chunks) - 1 else min(end, cur_t + c_dur)
+            chunk_bounds = compute_subtitle_block_bounds(
+                width=width,
+                height=height,
+                subtitle_pos_ratio=ratio,
+                line_count=len(chunk),
+                font_size=SUBTITLE_FONT_SIZE,
+                outline=SUBTITLE_OUTLINE,
+            )
+            pos_tag = f"{{\\an5\\pos({chunk_bounds['center_x']},{chunk_bounds['center_y']})}}"
             body = newline.join(ass_escape(line) for line in chunk)
             events.append(
-                f"Dialogue: 0,{ass_time(cur_t)},{ass_time(next_t)},Sub,,0,0,0,,{body}"
+                f"Dialogue: 0,{ass_time(cur_t)},{ass_time(next_t)},Sub,,0,0,0,,{pos_tag}{body}"
             )
             cur_t = next_t
 
@@ -689,7 +769,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{font},{SUBTITLE_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{SUBTITLE_OUTLINE},{SUBTITLE_SHADOW},2,{SUBTITLE_MARGIN_L},{SUBTITLE_MARGIN_R},{margin_v},1
+Style: Sub,{font},{SUBTITLE_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{SUBTITLE_OUTLINE},{SUBTITLE_SHADOW},5,{style_bounds['margin_l']},{style_bounds['margin_r']},{style_bounds['top_y']},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1498,12 +1578,16 @@ def build_callout_filters(
     height=TARGET_HEIGHT,
     fontfile=None,
 ):
-    """비트별 callout(흰 대문자 + 얇은 선/화살표, FFmpeg drawbox/drawtext) 필터 목록 생성."""
+    """비트별 callout(위쪽 하늘 자리 25~32% 흰 대문자 + 가리키는 곳까지 아래로 가는 얇은 선/화살표) 필터 목록 생성."""
     if not tracks:
         return []
 
     w = int(width)
     h = int(height)
+    top_safe_px = int(math.ceil(h * TOP_SAFE_RATIO))
+    bottom_safe_px = int(math.floor(h * (1.0 - BOTTOM_SAFE_RATIO)))
+    right_safe_px = int(math.floor(w * (1.0 - RIGHT_SAFE_RATIO)))
+
     resolved_fontfile = fontfile if fontfile is not None else find_callout_fontfile()
     if resolved_fontfile:
         font_spec = f"fontfile='{escape_ffmpeg_filter_path(resolved_fontfile)}'"
@@ -1530,23 +1614,30 @@ def build_callout_filters(
         direction = str(co.get("direction") or "down").strip().lower()
         x_ratio = float(co.get("x_ratio", DEFAULT_CALLOUT_X_RATIO))
         y_ratio = float(co.get("y_ratio", DEFAULT_CALLOUT_Y_RATIO))
+        target_y_ratio = co.get("target_y_ratio")
 
-        est_w = max(160, min(int(w * 0.72), int(round(len(display_text) * CALLOUT_FONT_SIZE * 0.62)) + 32))
+        est_w = max(140, min(int(w * 0.72), int(round(len(display_text) * CALLOUT_FONT_SIZE * 0.68)) + 36))
+        left_min = 44 + est_w // 2
+        right_max = max(left_min, right_safe_px - 10 - est_w // 2)
         cx = int(round(w * x_ratio))
-        cx = max(est_w // 2 + 40, min(w - est_w // 2 - 40, cx))
+        cx = max(left_min, min(right_max, cx))
         cy = int(round(h * y_ratio))
-        cy = max(100, min(h - 240, cy))
+        cy = max(top_safe_px + 12, min(bottom_safe_px - CALLOUT_FONT_SIZE - 40, cy))
 
         enable = f"between(t,{c_start:.3f},{c_end:.3f})"
-        line_w = max(140, min(est_w, w - 120))
-        line_x = max(20, min(w - line_w - 20, cx - line_w // 2))
-        line_y = cy + CALLOUT_FONT_SIZE + 14
+        line_w = max(120, min(est_w, right_safe_px - 60))
+        line_x = max(36, min(right_safe_px - line_w - 10, cx - line_w // 2))
+        line_y = cy + CALLOUT_FONT_SIZE + 12
 
-        # 1) 흰 대문자 라벨 텍스트 (가독성용 얇은 반투명 배경 + 테두리)
+        default_target_ratio = max(y_ratio + 0.16, DEFAULT_CALLOUT_TARGET_Y_RATIO)
+        eff_target_ratio = float(target_y_ratio) if target_y_ratio is not None else default_target_ratio
+        target_y = min(bottom_safe_px - 24, max(line_y + 44, int(round(h * eff_target_ratio))))
+
+        # 1) 위쪽 하늘 자리 흰 대문자 라벨 텍스트 (오른쪽 12%·아래 20%·위 8% 회피)
         filters.append(
             f"drawtext={font_spec}:text='{escape_ffmpeg_drawtext(display_text)}':"
-            f"fontcolor=white:fontsize={CALLOUT_FONT_SIZE}:borderw=2:bordercolor=black@0.75:"
-            f"box=1:boxcolor=black@0.42:boxborderw=10:"
+            f"fontcolor=white:fontsize={CALLOUT_FONT_SIZE}:borderw=2:bordercolor=black@0.80:"
+            f"box=1:boxcolor=black@0.42:boxborderw=8:"
             f"x={cx}-text_w/2:y={cy}:enable='{enable}'"
         )
         # 2) 얇은 흰 밑줄
@@ -1554,17 +1645,18 @@ def build_callout_filters(
             f"drawbox=x={line_x}:y={line_y}:w={line_w}:h=3:color=white@0.95:t=fill:enable='{enable}'"
         )
 
-        # 3) 종류별 지시선/화살표 (순수 drawbox 기하 도형 — 폰트 의존성 없음)
+        # 3) 종류별 지시선/화살표 (글자 상자는 하늘에 두고 얇은 선만 아래 대상까지 내림)
         if kind == "label":
+            stem_h = max(24, target_y - (line_y + 3))
             filters.append(
-                f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h=26:color=white@0.95:t=fill:enable='{enable}'"
+                f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.92:t=fill:enable='{enable}'"
             )
             filters.append(
-                f"drawbox=x={cx - 4}:y={line_y + 29}:w=9:h=9:color=white@0.95:t=fill:enable='{enable}'"
+                f"drawbox=x={cx - 5}:y={line_y + 3 + stem_h}:w=11:h=11:color=white@0.95:t=fill:enable='{enable}'"
             )
         elif kind == "arrow":
             if direction == "up":
-                y_top = max(28, cy - 82)
+                y_top = max(top_safe_px + 8, cy - 82)
                 filters.append(
                     f"drawbox=x={cx - 1}:y={y_top + 12}:w=3:h={max(20, cy - y_top - 22)}:color=white@0.95:t=fill:enable='{enable}'"
                 )
@@ -1573,29 +1665,42 @@ def build_callout_filters(
                         f"drawbox=x={cx - bw // 2}:y={y_top + step * 3}:w={bw}:h=3:color=white@0.95:t=fill:enable='{enable}'"
                     )
             elif direction == "right":
-                x_r = min(w - 92, line_x + line_w)
+                stem_h = max(24, target_y - (line_y + 3))
                 filters.append(
-                    f"drawbox=x={x_r}:y={line_y}:w=56:h=3:color=white@0.95:t=fill:enable='{enable}'"
+                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.90:t=fill:enable='{enable}'"
+                )
+                arrow_y = line_y + 3 + stem_h
+                max_arrow_len = max(48, right_safe_px - 24 - cx)
+                arrow_len = min(96, max_arrow_len)
+                filters.append(
+                    f"drawbox=x={cx - 1}:y={arrow_y}:w={arrow_len}:h=3:color=white@0.95:t=fill:enable='{enable}'"
                 )
                 for step, bh in enumerate((21, 15, 9, 3)):
                     filters.append(
-                        f"drawbox=x={x_r + 56 + step * 3}:y={line_y + 1 - bh // 2}:w=3:h={bh}:color=white@0.95:t=fill:enable='{enable}'"
+                        f"drawbox=x={cx - 1 + arrow_len + step * 3}:y={arrow_y + 1 - bh // 2}:w=3:h={bh}:color=white@0.95:t=fill:enable='{enable}'"
                     )
             elif direction == "left":
-                x_l = max(28, line_x - 68)
+                stem_h = max(24, target_y - (line_y + 3))
                 filters.append(
-                    f"drawbox=x={x_l + 12}:y={line_y}:w=56:h=3:color=white@0.95:t=fill:enable='{enable}'"
+                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.90:t=fill:enable='{enable}'"
+                )
+                arrow_y = line_y + 3 + stem_h
+                arrow_len = min(96, max(48, cx - 44))
+                x_l = max(28, cx - arrow_len - 12)
+                filters.append(
+                    f"drawbox=x={x_l + 12}:y={arrow_y}:w={arrow_len}:h=3:color=white@0.95:t=fill:enable='{enable}'"
                 )
                 for step, bh in enumerate((3, 9, 15, 21)):
                     filters.append(
-                        f"drawbox=x={x_l + step * 3}:y={line_y + 1 - bh // 2}:w=3:h={bh}:color=white@0.95:t=fill:enable='{enable}'"
+                        f"drawbox=x={x_l + step * 3}:y={arrow_y + 1 - bh // 2}:w=3:h={bh}:color=white@0.95:t=fill:enable='{enable}'"
                     )
             else:
                 # default: down
+                stem_h = max(36, target_y - (line_y + 3))
                 filters.append(
-                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h=68:color=white@0.95:t=fill:enable='{enable}'"
+                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.95:t=fill:enable='{enable}'"
                 )
-                y_tip = line_y + 71
+                y_tip = line_y + 3 + stem_h
                 for step, bw in enumerate((21, 15, 9, 3)):
                     filters.append(
                         f"drawbox=x={cx - bw // 2}:y={y_tip - 9 + step * 3}:w={bw}:h=3:color=white@0.95:t=fill:enable='{enable}'"
@@ -1944,7 +2049,7 @@ def merge_clips(
         effective_sub_ratio = (
             float(subtitle_pos_ratio)
             if subtitle_pos_ratio is not None
-            else (DEFAULT_SUBTITLE_POS_RATIO if use_beats else None)
+            else DEFAULT_SUBTITLE_POS_RATIO
         )
 
         if use_beats:

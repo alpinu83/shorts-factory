@@ -8,19 +8,149 @@
     "#AIvideo",
     "#Shorts"
   ],
-  "narration": [
-    "How do you build a research station where the wind can bury a house overnight? You dig into the cliff.",
-    "Crews cut a pocket into the ice wall, a shield from the worst storms.",
-    "But they don't build on the ice. Steel legs go straight down into the rock.",
-    "Why the gap? A warm building on ice melts its own foundation. Raised up, the wind blows snow underneath instead of piling it up.",
-    "The rooms arrive as ready-made modules, because the building season here is short.",
-    "Panels, windows, wind turbines. Then the lights come on.",
-    "A home for scientists, tucked inside the ice. Would you spend a winter here?"
+  "beats": [
+    {
+      "clip": 0,
+      "text": "This research station is built inside a cliff of ice.",
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "Why would anyone build here?",
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "First, the crew levels the only flat ground.",
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "Out in the open, wind buries buildings in snow.",
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "So they cut a pocket into the ice wall.",
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "The cliff becomes the shield.",
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "But ice is a terrible foundation.",
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "Heat from the rooms would slowly melt it.",
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "So steel legs go down to solid rock.",
+      "callout": {
+        "text": "STEEL LEGS → BEDROCK",
+        "kind": "label",
+        "x_ratio": 0.44,
+        "y_ratio": 0.28,
+        "target_y_ratio": 0.65,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Why the gap under the deck?",
+      "callout": {
+        "text": "AIR GAP ≈ 2 m (concept)",
+        "kind": "label",
+        "x_ratio": 0.42,
+        "y_ratio": 0.28,
+        "target_y_ratio": 0.66,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Wind sweeps snow underneath instead of piling it up.",
+      "callout": {
+        "text": "WIND →",
+        "kind": "arrow",
+        "direction": "right",
+        "x_ratio": 0.36,
+        "y_ratio": 0.28,
+        "target_y_ratio": 0.68,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Rooms arrive as finished modules.",
+      "callout": {
+        "text": "PREFAB MODULES",
+        "kind": "label",
+        "x_ratio": 0.44,
+        "y_ratio": 0.28,
+        "target_y_ratio": 0.56,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 4,
+      "text": "The building season here is short.",
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "Panels seal the frame before the weather turns.",
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "Wind turbines and solar panels add power.",
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Then the first lights come on.",
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Window by window, the station wakes up.",
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "The antenna rises. Warm air starts to flow.",
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Outside, the polar night begins.",
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Inside, scientists will stay through the winter.",
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Would you spend a winter here?",
+      "callout": null
+    }
   ],
   "voice": "en-US-AndrewNeural",
   "duck_db": -12.0,
   "max_narration_speed": 1.15,
   "subtitle_max_chars": 32,
+  "subtitle_pos_ratio": 0.18,
+  "punch_scale": 1.12,
+  "beat_gap_max_sec": 0.4,
   "loop": true,
   "crossfade_sec": 0.15,
   "loop_fade_sec": 0.5,
