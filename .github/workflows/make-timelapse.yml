@@ -331,11 +331,43 @@ jobs:
             EXTRA_ARGS+=(--dry-run)
           fi
 
+          set +e
           python3 scripts/make_timelapse.py "$CLIP_DIR" \
             --job "$JOB_FILE" \
             -o "$OUT_MP4" \
             --preview-dir "$ARTIFACT_DIR/previews" \
             "${EXTRA_ARGS[@]}" | tee /tmp/timelapse_run.log
+          RENDER_RC=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$RENDER_RC" -ne 0 ]; then
+            python3 - <<'PY'
+          import json
+          import os
+          import sys
+          sys.path.insert(0, "scripts")
+          import make_timelapse
+
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          overflow_metrics = None
+          if os.path.isfile("/tmp/timelapse_run.log"):
+              with open("/tmp/timelapse_run.log", encoding="utf-8") as f:
+                  for line in f:
+                      if line.startswith("BEAT_OVERFLOW_REPORT "):
+                          overflow_metrics = json.loads(line[len("BEAT_OVERFLOW_REPORT "):].strip())
+          if overflow_metrics:
+              md = make_timelapse.format_beat_metrics_markdown(overflow_metrics)
+              with open(os.path.join(artifact_dir, "beat_metrics.json"), "w", encoding="utf-8") as f:
+                  json.dump(overflow_metrics, f, ensure_ascii=False, indent=2)
+              with open(os.path.join(artifact_dir, "beat_metrics.md"), "w", encoding="utf-8") as f:
+                  f.write(md)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as f:
+                      f.write(md + "\n")
+          PY
+            exit "$RENDER_RC"
+          fi
 
       - name: Extract captures and write summary
         env:
@@ -346,6 +378,10 @@ jobs:
           import json
           import os
           import subprocess
+          import sys
+
+          sys.path.insert(0, "scripts")
+          import make_timelapse
 
           artifact_dir = os.environ["ARTIFACT_DIR"]
           mp4_path = os.environ["OUT_MP4"]
@@ -387,10 +423,14 @@ jobs:
               if p.returncode != 0 or not os.path.isfile(out_png):
                   raise RuntimeError(f"Frame capture failed ({src} @ {ts:.3f}s): {p.stderr[-300:]}")
 
+          t10 = round(min(10.0, max(0.0, total_dur - 0.2)), 2)
           t24 = round(min(24.0, max(0.0, total_dur - 0.2)), 2)
+          t40 = round(min(40.0, max(0.0, total_dur - 0.2)), 2)
           end_ts = round(max(0.0, total_dur - 0.15), 2)
           grab_frame(mp4_path, 0.0, os.path.join(artifact_dir, "capture_0s.png"))
+          grab_frame(mp4_path, t10, os.path.join(artifact_dir, "capture_10s.png"))
           grab_frame(mp4_path, t24, os.path.join(artifact_dir, "capture_24s.png"))
+          grab_frame(mp4_path, t40, os.path.join(artifact_dir, "capture_40s.png"))
           try:
               grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
           except RuntimeError:
@@ -399,11 +439,22 @@ jobs:
 
           result["captures"] = {
               "capture_0s.png": 0.0,
+              "capture_10s.png": t10,
               "capture_24s.png": t24,
+              "capture_40s.png": t40,
               "capture_end.png": end_ts,
           }
           with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
               json.dump(result, f, ensure_ascii=False, indent=2)
+
+          beat_metrics = render.get("beat_metrics")
+          beat_md = ""
+          if beat_metrics:
+              beat_md = make_timelapse.format_beat_metrics_markdown(beat_metrics)
+              with open(os.path.join(artifact_dir, "beat_metrics.json"), "w", encoding="utf-8") as f:
+                  json.dump(beat_metrics, f, ensure_ascii=False, indent=2)
+              with open(os.path.join(artifact_dir, "beat_metrics.md"), "w", encoding="utf-8") as f:
+                  f.write(beat_md)
 
           upload_line = (
               f"dryRun=True (`{upload.get('reason')}`)"
@@ -414,12 +465,15 @@ jobs:
               "## Timelapse Render & Upload Summary",
               "",
               f"- **Job**: `{result['job']['id']}` — {result['job']['title']}",
+              f"- **Mode**: `{render.get('narration_mode')}` (punch_scale={render.get('punch_scale')}, subtitle_pos_ratio={render.get('subtitle_pos_ratio')}, callouts={render.get('callout_count')})",
               f"- **Output**: `{os.path.basename(mp4_path)}` ({render['width']}x{render['height']}, {render['duration_sec']}s)",
               f"- **Audio / Narration / Subtitles**: audio={render['has_audio']}, narration={render['has_narration']}, subtitles={render['has_subtitles']} (duck={render['duck_db']}dB)",
               f"- **Upload**: {upload_line}",
-              f"- **Captures**: `capture_0s.png` (0.0s), `capture_24s.png` ({t24}s), `capture_end.png` ({end_ts}s) + `previews/preview_1~3.png`",
+              f"- **Captures**: `capture_0s.png` (0.0s), `capture_10s.png` ({t10}s), `capture_24s.png` ({t24}s), `capture_40s.png` ({t40}s), `capture_end.png` ({end_ts}s) + `previews/preview_1~3.png`",
           ]
           md = "\n".join(md_lines) + "\n"
+          if beat_md:
+              md += "\n" + beat_md
           with open(os.path.join(artifact_dir, "summary.md"), "w", encoding="utf-8") as f:
               f.write(md)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
