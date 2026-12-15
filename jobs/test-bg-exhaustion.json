@@ -1,0 +1,39 @@
+[
+  {
+    "id": "bg-exhaustion-selftest",
+    "script": {
+      "format": "issue",
+      "title": "[시험] 쇼츠 배경 고갈 방지 점검",
+      "title_lines": [
+        "[시험]",
+        "배경 고갈 방지 점검"
+      ],
+      "scenes": [
+        {
+          "text": "광화문과 서울 도심 배경을 찾는 첫 번째 장면입니다.",
+          "keywords": "gwanghwamun, seoul city"
+        },
+        {
+          "text": "서울 야간 교통과 도심 풍경을 확인하는 두 번째 장면입니다.",
+          "keywords": "seoul traffic night, seoul city"
+        },
+        {
+          "text": "여의도 일대와 서울 스카이라인을 확인하는 세 번째 장면입니다.",
+          "keywords": "yeouido, seoul skyline"
+        },
+        {
+          "text": "국회와 한국 도시 배경이 단색 없이 채워지는 네 번째 장면입니다.",
+          "keywords": "national assembly korea, seoul city"
+        },
+        {
+          "text": "마지막 다섯 번째 장면까지 한국 배경만 정상 표시되는지 확인합니다.",
+          "keywords": "seoul city"
+        }
+      ],
+      "sources": [],
+      "hashtags": [
+        "#시험"
+      ]
+    }
+  }
+]
