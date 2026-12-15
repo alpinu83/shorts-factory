@@ -1,7 +1,7 @@
 name: make-timelapse
 
 # 공개 Google Drive 폴더에서 타임랩스 클립 7개(clip_0~6.mp4 + 선택 clip_overrides)를 받아
-# make_timelapse.py로 합친 뒤 ShowIt(@ShowIt-p3f) 채널에 비공개(private) 업로드 (dry_run=true 또는 토큰 미설정 시 dry-run)
+# make_timelapse.py로 합친 뒤 ShowIt(@showit.gmcorp) 채널에 비공개(private) 업로드 (dry_run=true 또는 토큰 미설정 시 dry-run)
 on:
   workflow_dispatch:
     inputs:

@@ -14,7 +14,7 @@
      - 비트 단위 ASS 자막을 위쪽 하늘 자리(기본 subtitle_pos_ratio=0.18, 블록 가운데 기준, 위 8%·아래 20%·오른쪽 12% 회피)에 1줄 우선·최대 2줄·32자 균형 줄바꿈으로 합성
   5) beats가 없고 narration 배열(구간별 영어 1줄)이 있으면 기존 7줄 방식(하위 호환)으로 동작
   6) 내레이션 구간 동안 Veo 현장 소리를 -12dB 안팎으로 부드럽게 낮춤(덕킹)
-  7) 기존 youtube_upload.py를 재사용해 ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시(containsSyntheticMedia=true)로 업로드.
+  7) 기존 youtube_upload.py를 재사용해 ShowIt(@showit.gmcorp) 채널에 비공개(private) + AI 표시(containsSyntheticMedia=true)로 업로드.
      ShowIt 인증 토큰(SHOWIT_YT_REFRESH_TOKEN 등)이 없거나 --dry-run이면 업로드는 건너뛰고 메타데이터만 출력.
 """
 import argparse
@@ -117,7 +117,7 @@ class BeatOverflowError(RuntimeError):
         self.tracks = tracks or []
         self.metrics = metrics or {}
 
-SHOWIT_CHANNEL_HANDLE = "@ShowIt-p3f"
+SHOWIT_CHANNEL_HANDLE = "@showit.gmcorp"
 SHOWIT_CHANNEL_ID = "UC5YJI9-LqtowXULE0_wclvg"
 SHOWIT_ENV_PREFIX = "SHOWIT_YT_"
 DEFAULT_CATEGORY_ID = "28"  # Science & Technology
@@ -3358,7 +3358,7 @@ def merge_clips(
 
 
 def verify_showit_channel():
-    """업로드 전 ShowIt(@ShowIt-p3f) 채널 토큰 검증 (토큰 없으면 dry-run 안내만 남기고 통과)."""
+    """업로드 전 ShowIt(@showit.gmcorp) 채널 토큰 검증 (토큰 없으면 dry-run 안내만 남기고 통과)."""
     if not youtube_upload.has_credentials(SHOWIT_ENV_PREFIX):
         print(
             f"[DRY-RUN] {SHOWIT_ENV_PREFIX}REFRESH_TOKEN 등 ShowIt({SHOWIT_CHANNEL_HANDLE}) 채널 인증 토큰이 없어 "
@@ -3384,7 +3384,7 @@ def verify_showit_channel():
 
 
 def upload_to_showit(video_path, job, dry_run=False):
-    """ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시로 업로드. 토큰이 없으면 자동 dry-run."""
+    """ShowIt(@showit.gmcorp) 채널에 비공개(private) + AI 표시로 업로드. 토큰이 없으면 자동 dry-run."""
     title = job["title"][:100]
     description = build_description(job)
     tags = extract_tags(job)
@@ -3506,7 +3506,7 @@ def main(argv=None):
     parser.add_argument(
         "--verify-showit-channel",
         action="store_true",
-        help="업로드 없이 SHOWIT_YT_REFRESH_TOKEN으로 channels.list(mine=true)를 호출해 ShowIt(@ShowIt-p3f) 채널인지 검증",
+        help="업로드 없이 SHOWIT_YT_REFRESH_TOKEN으로 channels.list(mine=true)를 호출해 ShowIt(@showit.gmcorp) 채널인지 검증",
     )
     args = parser.parse_args(argv)
 
