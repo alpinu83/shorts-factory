@@ -198,9 +198,11 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertLessEqual(loaded["subtitle_pos_ratio"], 0.20)
         self.assertEqual(loaded["subtitle_max_chunk_sec"], 2.0)
         self.assertEqual(loaded["zoom_tiers"], [1.0, 1.18, 1.3])
-        self.assertEqual(loaded["anchor_y_tiers"], [0.5, 0.58, 0.66])
-        self.assertLessEqual(loaded["beat_gap_max_sec"], 0.40)
-        self.assertLessEqual(loaded["clip_boundary_gap_max_sec"], 0.60)
+        self.assertEqual(loaded["anchor_y_tiers"], [0.35, 0.5, 0.62])
+        self.assertLessEqual(loaded["beat_gap_max_sec"], 0.15)
+        self.assertLessEqual(loaded["clip_boundary_gap_max_sec"], 0.20)
+        self.assertIsNotNone(loaded["tail_silence_max_sec"])
+        self.assertLessEqual(loaded["tail_silence_max_sec"], 0.40)
 
         beats = loaded["beats"]
         self.assertEqual(len(beats), 21)
@@ -216,10 +218,20 @@ class TimelapseUnitTest(unittest.TestCase):
         for b in beats:
             self.assertIn(b["scale"], (1.0, 1.18, 1.3))
             self.assertLessEqual(b["scale"], 1.30)
-            self.assertIn(b["anchor_y"], (0.5, 0.58, 0.66))
+            self.assertIn(b["anchor_y"], (0.35, 0.5, 0.58, 0.62, 0.66))
             if prev_scale is not None:
                 self.assertNotEqual(b["scale"], prev_scale)
             prev_scale = b["scale"]
+
+        # v3: b12~b17 시점 다양화(1.00/1.18/1.30 × 35/50/62%, 연속 같은 조합 금지, 연속 5비트 안 3개 이상 조합)
+        b12_17 = [(b["scale"], b["anchor_y"]) for b in beats[12:18]]
+        for sc, ay in b12_17:
+            self.assertIn(sc, (1.0, 1.18, 1.3))
+            self.assertIn(ay, (0.35, 0.5, 0.62))
+        for i in range(1, len(b12_17)):
+            self.assertNotEqual(b12_17[i], b12_17[i - 1])
+        for start_i in range(len(b12_17) - 4):
+            self.assertGreaterEqual(len(set(b12_17[start_i:start_i + 5])), 3)
 
         # B: 사건 비트 움직임(clip_3 [1] beat 9 push_in 6%/s; clip_6 [2]~[3]은 alt_orbit 움직임으로 대체)
         motion_beats = [(b["beat_index"], b["motion"]) for b in beats if b["motion"]]
@@ -241,12 +253,12 @@ class TimelapseUnitTest(unittest.TestCase):
             ],
         )
 
-        # C: 단면 도해 1장(clip_3 [1]~[2], 약 3초)
+        # C: 단면 도해 1장(clip_3 [2] beat 10, 약 2.8초 — beat 9 GAP 영상 라벨과 겹치지 않음)
         self.assertEqual(len(loaded["overlays"]), 1)
         ov = loaded["overlays"][0]
         self.assertEqual(ov["type"], "cross_section")
-        self.assertEqual((ov["start_beat"], ov["end_beat"]), (9, 10))
-        self.assertAlmostEqual(ov["duration_sec"], 3.0, delta=0.3)
+        self.assertEqual((ov["start_beat"], ov["end_beat"]), (10, 10))
+        self.assertAlmostEqual(ov["duration_sec"], 2.8, delta=0.3)
 
         # 모든 비트가 32자 이하, 1~2줄 이내로 줄바꿈되는지 확인
         for b in beats:
@@ -1159,6 +1171,86 @@ class TimelapseUnitTest(unittest.TestCase):
         # 7 base clips (0..6) + 2 narration WAVs (7..8) → alt_low is input 9
         self.assertIn("[9:v]", plan["filter_complex"])
         self.assertIn("trim=start=1.200", plan["filter_complex"])
+
+    def test_v3_tts_rate_and_tightened_boundary_tail_speeds(self):
+        # tts_rate 검증 및 edge-tts --rate=-8% 전달 확인
+        self.assertEqual(make_timelapse.normalize_tts_rate("-8%"), "-8%")
+        self.assertEqual(make_timelapse.normalize_tts_rate(0.92), "-8%")
+        self.assertAlmostEqual(make_timelapse.tts_rate_to_multiplier("-8%"), 0.92, places=3)
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_tts_rate("-50%")
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_tts_rate("fast")
+
+        captured_cmds = []
+
+        def fake_run(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            out_idx = cmd.index("--write-media") + 1
+            with open(cmd[out_idx], "wb") as f:
+                f.write(b"0" * 1024)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_mp3 = os.path.join(td, "test.mp3")
+            with mock.patch.object(make_timelapse.shutil, "which", return_value="/usr/bin/edge-tts"), \
+                 mock.patch.object(make_timelapse.subprocess, "run", side_effect=fake_run):
+                res = make_timelapse._synthesize_edge_tts("Hello world.", out_mp3, "en-US-AndrewNeural", rate="-8%")
+            self.assertEqual(res["rate"], "-8%")
+            self.assertIn("--rate=-8%", captured_cmds[0])
+
+        # 클립 경계 <=0.20s, 끝 꼬리 <=0.40s 설정값에 따라 클립 배속이 계산되는지 확인
+        raw_durs = [8.0] * 7
+        base_wins = make_timelapse.compute_segment_windows(
+            raw_durs, crossfade_sec=0.15, loop_mode="crossfade", loop_fade_sec=0.5
+        )
+        raw_items_by_clip = {
+            i: [{"raw_dur": 1.8}, {"raw_dur": 1.9}, {"raw_dur": 1.8}]
+            for i in range(7)
+        }
+        speeds = make_timelapse.compute_tightened_clip_speeds(
+            raw_durs,
+            raw_items_by_clip=raw_items_by_clip,
+            base_windows=base_wins,
+            max_gap_sec=0.15,
+            boundary_gap_max_sec=0.20,
+            tail_silence_max_sec=0.40,
+        )
+        self.assertEqual(len(speeds), 7)
+        for s in speeds:
+            self.assertGreater(s, 1.0)
+            self.assertLessEqual(s, make_timelapse.MAX_CLIP_TIMELAPSE_SPEED)
+        tight_wins = make_timelapse.compute_segment_windows(
+            [d / s for d, s in zip(raw_durs, speeds)],
+            crossfade_sec=0.15,
+            loop_mode="crossfade",
+            loop_fade_sec=0.5,
+        )
+        # 각 클립의 끝 꼬리 + 다음 클립 시작 패딩(0.05) <= 0.20s, 마지막 클립 끝 꼬리 <= 0.40s
+        for i in range(7):
+            win_len = tight_wins[i][1] - tight_wins[i][0]
+            used = 0.05 + 5.5 + 2 * 0.15
+            tail = win_len - used
+            if i < 6:
+                self.assertLessEqual(tail + 0.05, 0.205)
+            else:
+                self.assertLessEqual(tail, 0.40)
+
+    def test_v3_unified_callout_box_style_and_diagram_4_labels(self):
+        # 도해 라벨 4개 + 글자 >=32px 상수 확인
+        self.assertEqual(make_timelapse.DIAGRAM_LABELS, ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF"))
+        self.assertGreaterEqual(make_timelapse.DIAGRAM_LABEL_FONT_SIZE, 32)
+        # 영상 라벨 4개가 동일한 박스 색·테두리 스타일을 공유하는지 확인
+        tracks = [
+            {"beat_index": 0, "start_sec": 0.05, "end_sec": 2.5, "callout": {"display_text": "ICE CLIFF", "kind": "label", "x_ratio": 0.54, "y_ratio": 0.25, "target_y_ratio": 0.38, "duration_sec": 2.0}},
+            {"beat_index": 8, "start_sec": 18.0, "end_sec": 20.0, "callout": {"display_text": "LEGS", "kind": "label", "x_ratio": 0.33, "y_ratio": 0.25, "target_y_ratio": 0.75, "duration_sec": 1.8}},
+            {"beat_index": 9, "start_sec": 20.2, "end_sec": 21.4, "callout": {"display_text": "GAP", "kind": "label", "x_ratio": 0.68, "y_ratio": 0.25, "target_y_ratio": 0.76, "duration_sec": 1.5}},
+            {"beat_index": 11, "start_sec": 24.4, "end_sec": 26.2, "callout": {"display_text": "MODULE", "kind": "label", "x_ratio": 0.68, "y_ratio": 0.25, "target_y_ratio": 0.64, "duration_sec": 1.8}},
+        ]
+        filters = make_timelapse.build_callout_filters(tracks, expected_dur=46.0, fontfile="")
+        joined = ",".join(filters)
+        self.assertEqual(joined.count(f"color={make_timelapse.LABEL_BOX_FILL_FFMPEG}:t=fill"), 4)
+        self.assertEqual(joined.count(f"color={make_timelapse.LABEL_BOX_BORDER_FFMPEG}:t=2"), 4)
 
 
 @unittest.skipUnless(_has_ffmpeg(), "ffmpeg가 설치되어 있지 않아 더미 클립 합치기 시험을 건너뜀")

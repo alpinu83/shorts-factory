@@ -44,6 +44,9 @@ MAX_DURATION_SEC = 60.0
 SPEEDUP_SAFETY_MARGIN_SEC = 0.30
 
 DEFAULT_TTS_VOICE = "en-US-AndrewNeural"
+DEFAULT_TTS_RATE = "+0%"
+MIN_TTS_RATE_PCT = -30
+MAX_TTS_RATE_PCT = 30
 MAX_NARRATION_SPEED = 1.15
 DEFAULT_DUCK_DB = -12.0
 DUCK_RAMP_SEC = 0.20
@@ -83,9 +86,14 @@ MAX_BEAT_GAP_SEC = 0.40
 DEFAULT_BEAT_GAP_MAX_SEC = 0.40
 MIN_BEAT_GAP_SEC = 0.08
 BEAT_EDGE_PAD_SEC = 0.05
-MAX_CLIP_TIMELAPSE_SPEED = 1.25
+DEFAULT_TAIL_SILENCE_MAX_SEC = 1.15
+MIN_TAIL_SILENCE_MAX_SEC = 0.10
+MAX_TAIL_SILENCE_MAX_SEC = 2.00
+MAX_CLIP_TIMELAPSE_SPEED = 1.45
 DEFAULT_DIAGRAM_DURATION_SEC = 3.0
 DEFAULT_DIAGRAM_BG_ALPHA = 212
+DIAGRAM_LABEL_FONT_SIZE = 34
+DIAGRAM_LABELS = ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF")
 
 DEFAULT_CALLOUT_X_RATIO = 0.44
 DEFAULT_CALLOUT_Y_RATIO = 0.28  # 위쪽 하늘 자리(자막 0.18과 겹치지 않는 25~32% 구간)
@@ -94,6 +102,10 @@ DEFAULT_CALLOUT_DURATION_SEC = 1.80
 MIN_CALLOUT_DURATION_SEC = 0.50
 MAX_CALLOUT_DURATION_SEC = 4.00
 CALLOUT_FONT_SIZE = 34
+LABEL_BOX_FILL_RGBA = (10, 22, 40, 236)
+LABEL_BOX_BORDER_RGBA = (248, 252, 255, 245)
+LABEL_BOX_FILL_FFMPEG = "0x0A1628@0.92"
+LABEL_BOX_BORDER_FFMPEG = "white@0.95"
 
 
 class BeatOverflowError(RuntimeError):
@@ -248,6 +260,36 @@ def normalize_hashtags(raw):
             seen.add(key)
             out.append(tag)
     return out
+
+
+def normalize_tts_rate(raw):
+    """edge-tts 말 속도(tts_rate: '-8%', '+0%' 또는 배율 0.92 등) 검증 및 정규화."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        mult = float(raw)
+        if mult < 0.70 or mult > 1.30:
+            raise ValueError(f"tts_rate 배율은 0.70~1.30 범위여야 합니다: {mult}")
+        pct = int(round((mult - 1.0) * 100.0))
+        return f"{pct:+d}%"
+    text = str(raw).strip()
+    if not text:
+        return None
+    m = re.fullmatch(r"([+-]?\d+)%", text)
+    if not m:
+        raise ValueError(f"tts_rate는 '-8%' 형식의 퍼센트 문자열 또는 0.70~1.30 배율이어야 합니다: {raw!r}")
+    pct = int(m.group(1))
+    if pct < MIN_TTS_RATE_PCT or pct > MAX_TTS_RATE_PCT:
+        raise ValueError(f"tts_rate는 {MIN_TTS_RATE_PCT:+d}%~{MAX_TTS_RATE_PCT:+d}% 범위여야 합니다: {raw!r}")
+    return f"{pct:+d}%"
+
+
+def tts_rate_to_multiplier(rate):
+    """'-8%' 같은 edge-tts rate 문자열을 배율(0.92 등)로 변환."""
+    norm = normalize_tts_rate(rate)
+    if not norm:
+        return 1.0
+    return round(1.0 + int(norm[:-1]) / 100.0, 4)
 
 
 def normalize_narration(raw):
@@ -619,6 +661,7 @@ def load_job(input_dir, job_path=None):
     beats = normalize_beats(raw.get("beats"))
     overlays = normalize_overlays(raw.get("overlays"), beat_count=len(beats))
     voice = str(raw.get("voice") or os.environ.get("TIMELAPSE_TTS_VOICE") or DEFAULT_TTS_VOICE).strip()
+    tts_rate = normalize_tts_rate(raw.get("tts_rate"))
     duck_db = float(raw.get("duck_db", DEFAULT_DUCK_DB))
     if duck_db < -30.0 or duck_db > 0.0:
         raise ValueError(f"duck_db는 -30.0~0.0 dB 범위여야 합니다: {duck_db}")
@@ -688,9 +731,18 @@ def load_job(input_dir, job_path=None):
     clip_boundary_gap_max_sec = None
     if raw.get("clip_boundary_gap_max_sec") is not None:
         clip_boundary_gap_max_sec = float(raw["clip_boundary_gap_max_sec"])
-        if clip_boundary_gap_max_sec < 0.20 or clip_boundary_gap_max_sec > 2.0:
+        if clip_boundary_gap_max_sec < 0.10 or clip_boundary_gap_max_sec > 2.0:
             raise ValueError(
-                f"clip_boundary_gap_max_sec는 0.20~2.0초 범위여야 합니다: {clip_boundary_gap_max_sec}"
+                f"clip_boundary_gap_max_sec는 0.10~2.0초 범위여야 합니다: {clip_boundary_gap_max_sec}"
+            )
+
+    tail_silence_max_sec = None
+    if raw.get("tail_silence_max_sec") is not None:
+        tail_silence_max_sec = float(raw["tail_silence_max_sec"])
+        if tail_silence_max_sec < MIN_TAIL_SILENCE_MAX_SEC or tail_silence_max_sec > MAX_TAIL_SILENCE_MAX_SEC:
+            raise ValueError(
+                f"tail_silence_max_sec는 {MIN_TAIL_SILENCE_MAX_SEC:.2f}~{MAX_TAIL_SILENCE_MAX_SEC:.2f}초 "
+                f"범위여야 합니다: {tail_silence_max_sec}"
             )
 
     return {
@@ -702,6 +754,7 @@ def load_job(input_dir, job_path=None):
         "beats": beats,
         "overlays": overlays,
         "voice": voice,
+        "tts_rate": tts_rate,
         "duck_db": duck_db,
         "max_narration_speed": max_narration_speed,
         "subtitle_max_chars": subtitle_max_chars,
@@ -712,6 +765,7 @@ def load_job(input_dir, job_path=None):
         "anchor_y_tiers": anchor_y_tiers,
         "beat_gap_max_sec": beat_gap_max_sec,
         "clip_boundary_gap_max_sec": clip_boundary_gap_max_sec,
+        "tail_silence_max_sec": tail_silence_max_sec,
         "loop": bool(raw.get("loop", True)),
         "crossfade_sec": crossfade,
         "loop_fade_sec": loop_fade,
@@ -1045,13 +1099,48 @@ def _load_pil_font(size):
     return ImageFont.load_default()
 
 
+def _segment_intersects_rect(x1, y1, x2, y2, rect):
+    """선분 (x1,y1)-(x2,y2)가 사각형 (rx0, ry0, rx1, ry1)과 교차하는지(Liang-Barsky) 검사."""
+    rx0, ry0, rx1, ry1 = rect
+    dx = x2 - x1
+    dy = y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x1 - rx0),
+        (dx, rx1 - x1),
+        (-dy, y1 - ry0),
+        (dy, ry1 - y1),
+    ):
+        if p == 0:
+            if q < 0:
+                return False
+        else:
+            r = q / float(p)
+            if p < 0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
 def render_cross_section_diagram(
     out_png,
     width=TARGET_WIDTH,
     height=TARGET_HEIGHT,
     bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
 ):
-    """크레딧 0, 코드로 그리는 9:16 단면 도해(얼음·암반·쇠기둥·바닥판·빈 공간·바람 화살표, 흰 선 + 반투명 어두운 바탕)."""
+    """크레딧 0, 코드로 그리는 9:16 단면 도해.
+
+    라벨은 4개만(GAP·STEEL LEGS·BEDROCK·ICE CLIFF) 동일 폰트 크기(>=32px)와 동일 박스 모양·색으로 배치하고,
+    데크 밑면~지면 사이 세로 브래킷 1개와 글자 없는 바람 화살표를 표시한다.
+    선·화살표·해칭이 어떤 라벨 상자도 지나가지 않도록 사전에 경계를 계산해 회피한다.
+    """
     from PIL import Image, ImageDraw  # noqa: PLC0415
 
     w = int(width)
@@ -1068,7 +1157,7 @@ def render_cross_section_diagram(
     def pt(x, y):
         return (px(x), py(y))
 
-    # 반투명 어두운 바탕 + 별도 레이어 알파 합성(채우기 → 선 → 라벨 순으로 겹침·글자 관통 방지)
+    # 반투명 어두운 바탕 + 별도 레이어 알파 합성(채우기 → 선 → 라벨 순)
     base = Image.new("RGBA", (w, h), (8, 16, 28, int(bg_alpha)))
     fill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -1078,25 +1167,75 @@ def render_cross_section_diagram(
     tdraw = ImageDraw.Draw(label_layer, "RGBA")
 
     white = (248, 252, 255, 255)
-    white_soft = (225, 238, 250, 175)
-    grid_col = (190, 220, 245, 36)
-    cyan_line = (135, 222, 255, 255)
-    ice_fill = (120, 200, 245, 42)
-    ice_hatch = (175, 228, 255, 95)
+    white_soft = (225, 238, 250, 170)
+    grid_col = (190, 220, 245, 32)
+    cyan_line = (125, 220, 255, 255)
+    ice_fill = (120, 200, 245, 44)
+    ice_hatch = (175, 228, 255, 92)
     rock_fill = (145, 165, 190, 44)
-    rock_hatch = (195, 212, 232, 85)
-    steel_fill = (210, 228, 248, 65)
+    rock_hatch = (195, 212, 232, 82)
+    steel_fill = (210, 228, 248, 72)
     mod_fill = (230, 242, 255, 26)
     warm_win_fill = (255, 214, 110, 115)
     warm_win_edge = (255, 228, 145, 245)
 
-    # 안전영역(위 자막/라벨 0~560, 오른쪽 12% >=950, 아래 20% >=1536) 안쪽 도해 캔버스: x=68..912, y=600..1465
-    x0, y0, x1, y1 = 68, 600, 912, 1465
+    # 단일 크기(>=32px) 폰트 + 동일 박스 모양/색(어두운 남색 바탕 + 2px 흰 테두리)
+    label_font_px = max(32, py(DIAGRAM_LABEL_FONT_SIZE))
+    label_font = _load_pil_font(label_font_px)
+    box_h_px = max(56, py(58))
+    pad_x_px = px(18)
+
+    # 안전영역(위 자막 0~520, 오른쪽 12% >=950, 아래 20% >=1536) 안쪽 도해 캔버스: x=68..912, y=560..1480
+    x0, y0, x1, y1 = 68, 560, 912, 1480
+
+    # 주요 구조 좌표 (1080x1920 기준)
+    deck_x0, deck_x1 = 338, 714
+    deck_top_y, deck_bot_y = 992, 1028
+    mod_x0, mod_y0, mod_x1, mod_y1 = 362, 792, 694, deck_top_y
+    leg_xs = [382, 482, 582, 682]
+    ground_y = 1196
+    bedrock_y = 1244
+    leg_foot_y = 1326
+    bedrock_bot_y = 1460
+    dim_x = 290
+
+    # 라벨 4개 배치(GAP·STEEL LEGS·BEDROCK·ICE CLIFF) — 어떤 선·화살표·구조물도 지나가지 않는 깨끗한 위치
+    label_specs = [
+        ("ICE CLIFF", 742, 680),
+        ("GAP", 180, (deck_bot_y + ground_y) // 2),
+        ("STEEL LEGS", 218, 1298),
+        ("BEDROCK", 564, 1404),
+    ]
+
+    # 4개 라벨의 실제 박스 경계(px) 및 회피 여유 영역을 먼저 계산
+    label_boxes = []
+    padded_exclude_rects = []
+    margin_px = px(12)
+    for text, lx, ly in label_specs:
+        cx, cy = pt(lx, ly)
+        tb = tdraw.textbbox((cx, cy), text, font=label_font, anchor="mm")
+        bw = max(px(124), (tb[2] - tb[0]) + 2 * pad_x_px)
+        half_w = bw // 2
+        half_h = box_h_px // 2
+        rect = (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+        label_boxes.append((text, cx, cy, rect))
+        padded_exclude_rects.append(
+            (rect[0] - margin_px, rect[1] - margin_px, rect[2] + margin_px, rect[3] + margin_px)
+        )
+
+    def _hits_any_label(ax, ay, bx, by):
+        return any(_segment_intersects_rect(ax, ay, bx, by, r) for r in padded_exclude_rects)
+
+    # 배경 격자(라벨 상자 뒤는 통과하지 않게 생략) + 모서리 브래킷
     for gx in range(x0 + 60, x1, 60):
-        fdraw.line([pt(gx, y0 + 16), pt(gx, y1 - 16)], fill=grid_col, width=1)
+        a, b = pt(gx, y0 + 16), pt(gx, y1 - 16)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
     for gy in range(y0 + 60, y1, 60):
-        fdraw.line([pt(x0 + 16, gy), pt(x1 - 16, gy)], fill=grid_col, width=1)
-    bracket = 28
+        a, b = pt(x0 + 16, gy), pt(x1 - 16, gy)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    bracket = 26
     for bx, by, dx, dy in (
         (x0, y0, 1, 1),
         (x1, y0, -1, 1),
@@ -1108,116 +1247,117 @@ def render_cross_section_diagram(
 
     # 1) 오른쪽 얼음 절벽(ICE CLIFF) + 파낸 홈(pocket)
     ice_poly = [
-        pt(575, 650),
-        pt(645, 636),
-        pt(755, 626),
-        pt(886, 622),
-        pt(886, 1226),
-        pt(724, 1226),
-        pt(724, 795),
-        pt(565, 795),
-        pt(552, 725),
+        pt(586, 616),
+        pt(654, 602),
+        pt(764, 594),
+        pt(892, 590),
+        pt(892, ground_y),
+        pt(732, ground_y),
+        pt(732, 766),
+        pt(574, 766),
+        pt(562, 694),
     ]
     fdraw.polygon(ice_poly, fill=ice_fill)
-    for hx in range(588, 886, 30):
-        fdraw.line([pt(hx, 648), pt(min(882, hx + 22), 788)], fill=ice_hatch, width=max(1, px(2)))
-    for hy in range(820, 1220, 36):
-        fdraw.line([pt(732, hy), pt(880, max(802, hy - 42))], fill=ice_hatch, width=max(1, px(2)))
+    for hx in range(596, 886, 32):
+        a, b = pt(hx, 616), pt(min(888, hx + 22), 758)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=ice_hatch, width=max(1, px(2)))
+    for hy in range(792, ground_y - 6, 36):
+        a, b = pt(740, hy), pt(886, max(774, hy - 42))
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=ice_hatch, width=max(1, px(2)))
     ldraw.line(ice_poly + [ice_poly[0]], fill=white, width=max(3, px(4)))
 
-    # 2) 아래 암반층(SOLID BEDROCK) + 눈/얼음 지반선
-    snow_pts = [pt(92, 1196), pt(210, 1216), pt(340, 1224), pt(724, 1224)]
+    # 2) 지면선(눈/얼음 지표) + 아래 암반층(BEDROCK)
+    snow_pts = [pt(92, ground_y - 4), pt(220, ground_y), pt(348, ground_y), pt(732, ground_y)]
     ldraw.line(snow_pts, fill=white_soft, width=max(2, px(3)))
     bedrock_top = [
-        pt(92, 1258),
-        pt(220, 1250),
-        pt(350, 1262),
-        pt(490, 1248),
-        pt(630, 1260),
-        pt(760, 1250),
-        pt(886, 1258),
+        pt(92, bedrock_y),
+        pt(230, bedrock_y - 6),
+        pt(368, bedrock_y + 4),
+        pt(510, bedrock_y - 6),
+        pt(650, bedrock_y + 4),
+        pt(780, bedrock_y - 4),
+        pt(892, bedrock_y),
     ]
-    bedrock_poly = bedrock_top + [pt(886, 1430), pt(92, 1430)]
+    bedrock_poly = bedrock_top + [pt(892, bedrock_bot_y), pt(92, bedrock_bot_y)]
     fdraw.polygon(bedrock_poly, fill=rock_fill)
-    for rx in range(114, 882, 44):
-        fdraw.line([pt(rx, 1266), pt(max(96, rx - 34), 1424)], fill=rock_hatch, width=max(1, px(2)))
+    for rx in range(118, 888, 44):
+        a, b = pt(rx, bedrock_y + 8), pt(max(96, rx - 34), bedrock_bot_y - 6)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=rock_hatch, width=max(1, px(2)))
     ldraw.line(bedrock_top, fill=white, width=max(3, px(4)))
-    ldraw.line([pt(92, 1430), pt(886, 1430)], fill=white_soft, width=max(2, px(2)))
+    ldraw.line([pt(92, bedrock_bot_y), pt(892, bedrock_bot_y)], fill=white_soft, width=max(2, px(2)))
 
     # 3) 쇠기둥(STEEL LEGS): 바닥판 아래에서 빈 공간을 지나 암반 깊숙이 고정
-    leg_xs = [312, 432, 552, 672]
-    deck_top_y = 1040
-    deck_bot_y = 1074
-    leg_foot_y = 1352
     leg_half_w = 10
     for lx in leg_xs:
         fdraw.rectangle([pt(lx - leg_half_w, deck_bot_y), pt(lx + leg_half_w, leg_foot_y)], fill=steel_fill)
         ldraw.rectangle([pt(lx - leg_half_w, deck_bot_y), pt(lx + leg_half_w, leg_foot_y)], outline=white, width=max(2, px(3)))
-        fdraw.rectangle([pt(lx - 22, leg_foot_y - 8), pt(lx + 22, leg_foot_y + 12)], fill=(235, 245, 255, 190))
-        ldraw.rectangle([pt(lx - 22, leg_foot_y - 8), pt(lx + 22, leg_foot_y + 12)], outline=white, width=max(2, px(2)))
+        fdraw.rectangle([pt(lx - 20, leg_foot_y - 6), pt(lx + 20, leg_foot_y + 12)], fill=(235, 245, 255, 195))
+        ldraw.rectangle([pt(lx - 20, leg_foot_y - 6), pt(lx + 20, leg_foot_y + 12)], outline=white, width=max(2, px(2)))
 
-    # 4) 바닥판 / 데크(DECK): 쇠기둥 위 수평 구조판 + 트러스 대각선
-    deck_x0, deck_x1 = 266, 708
+    # 4) 바닥판(데크): 쇠기둥 위 수평 구조판 + 트러스 대각선 (글자 라벨 없음)
     fdraw.rectangle([pt(deck_x0, deck_top_y), pt(deck_x1, deck_bot_y)], fill=steel_fill)
-    for tx in range(deck_x0 + 18, deck_x1 - 18, 36):
+    for tx in range(deck_x0 + 18, deck_x1 - 24, 36):
         ldraw.line([pt(tx, deck_top_y), pt(tx + 18, deck_bot_y)], fill=white_soft, width=max(1, px(2)))
         ldraw.line([pt(tx + 18, deck_bot_y), pt(tx + 36, deck_top_y)], fill=white_soft, width=max(1, px(2)))
     ldraw.rectangle([pt(deck_x0, deck_top_y), pt(deck_x1, deck_bot_y)], outline=white, width=max(3, px(4)))
 
-    # 5) 기지 모듈(STATION MODULE): 데크 위 모듈형 연구동 + 창문
-    mod_x0, mod_y0, mod_x1, mod_y1 = 300, 832, 688, deck_top_y
+    # 5) 기지 모듈: 데크 위 연구동 + 창문 (글자 라벨 없음)
     fdraw.rectangle([pt(mod_x0, mod_y0), pt(mod_x1, mod_y1)], fill=mod_fill)
     ldraw.rectangle([pt(mod_x0, mod_y0), pt(mod_x1, mod_y1)], outline=white, width=max(3, px(4)))
-    ldraw.line([pt(494, mod_y0), pt(494, mod_y1)], fill=white_soft, width=max(2, px(2)))
+    ldraw.line([pt((mod_x0 + mod_x1) // 2, mod_y0), pt((mod_x0 + mod_x1) // 2, mod_y1)], fill=white_soft, width=max(2, px(2)))
     ldraw.line([pt(mod_x0 - 10, mod_y0), pt(mod_x1 + 10, mod_y0)], fill=white, width=max(3, px(4)))
-    for wx in (336, 410, 530, 604):
-        fdraw.rectangle([pt(wx, 882), pt(wx + 48, 938)], fill=warm_win_fill)
-        ldraw.rectangle([pt(wx, 882), pt(wx + 48, 938)], outline=warm_win_edge, width=max(2, px(3)))
+    for wx in (384, 448, 548, 612):
+        fdraw.rectangle([pt(wx, 852), pt(wx + 44, 910)], fill=warm_win_fill)
+        ldraw.rectangle([pt(wx, 852), pt(wx + 44, 910)], outline=warm_win_edge, width=max(2, px(3)))
 
-    # 6) 바닥판 아래 빈 공간(AIR GAP) 치수선 + 바람 화살표(WIND ARROWS)
-    gap_y0 = deck_bot_y + 4
-    gap_y1 = 1220
-    dim_x = 248
-    ldraw.line([pt(dim_x, gap_y0), pt(dim_x, gap_y1)], fill=cyan_line, width=max(2, px(3)))
-    ldraw.line([pt(dim_x - 14, gap_y0), pt(dim_x + 14, gap_y0)], fill=cyan_line, width=max(2, px(3)))
-    ldraw.line([pt(dim_x - 14, gap_y1), pt(dim_x + 14, gap_y1)], fill=cyan_line, width=max(2, px(3)))
-    ldraw.polygon([pt(dim_x, gap_y0), pt(dim_x - 9, gap_y0 + 18), pt(dim_x + 9, gap_y0 + 18)], fill=cyan_line)
-    ldraw.polygon([pt(dim_x, gap_y1), pt(dim_x - 9, gap_y1 - 18), pt(dim_x + 9, gap_y1 - 18)], fill=cyan_line)
+    # 6) 데크 밑면~지면 사이 세로 브래킷 1개 (GAP 치수 표시, 라벨·화살표와 겹침 없음)
+    gap_y0 = deck_bot_y + 2
+    gap_y1 = ground_y - 2
+    bracket_tick = 18
+    ldraw.line([pt(dim_x, gap_y0), pt(dim_x, gap_y1)], fill=cyan_line, width=max(3, px(4)))
+    ldraw.line([pt(dim_x, gap_y0), pt(dim_x + bracket_tick, gap_y0)], fill=cyan_line, width=max(3, px(4)))
+    ldraw.line([pt(dim_x, gap_y1), pt(dim_x + bracket_tick, gap_y1)], fill=cyan_line, width=max(3, px(4)))
 
-    # 바람 화살표 3줄 (왼쪽에서 데크 아래 빈 공간·쇠기둥 사이를 통과해 눈을 쓸어냄)
-    arrow_specs = [
-        (106, 1110, 628),
-        (274, 1150, 696),
-        (106, 1190, 628),
-    ]
-    for ax0, ay, ax1 in arrow_specs:
-        ldraw.line([pt(ax0, ay), pt(ax1 - 18, ay)], fill=cyan_line, width=max(3, px(5)))
+    # 바람 화살표 3줄(글자 없음): 브래킷 오른쪽(x=304)에서 시작해 빈 공간·쇠기둥 사이를 통과
+    arrow_ys = (
+        deck_bot_y + int((ground_y - deck_bot_y) * 0.26),
+        deck_bot_y + int((ground_y - deck_bot_y) * 0.50),
+        deck_bot_y + int((ground_y - deck_bot_y) * 0.74),
+    )
+    for idx_a, ay in enumerate(arrow_ys):
+        ax0 = 316
+        ax1 = 710 if idx_a == 1 else 656
+        ldraw.line([pt(ax0, ay), pt(ax1 - 20, ay)], fill=cyan_line, width=max(3, px(5)))
         ldraw.polygon(
-            [pt(ax1, ay), pt(ax1 - 26, ay - 13), pt(ax1 - 26, ay + 13)],
+            [pt(ax1, ay), pt(ax1 - 26, ay - 12), pt(ax1 - 26, ay + 12)],
             fill=cyan_line,
         )
 
-    # 7) 도해 내부 간결한 영문 기술 라벨(최상단 레이어에 어두운 알약 박스로 선과 겹침 없이 표시)
-    font_sm = _load_pil_font(max(18, py(24)))
-    font_md = _load_pil_font(max(20, py(28)))
-
-    def draw_pill_tag(text, x, y, color=white, font=font_sm, anchor="mm"):
-        cx, cy = pt(x, y)
-        bbox = tdraw.textbbox((cx, cy), text, font=font, anchor=anchor)
-        pad_x, pad_y = px(12), py(6)
-        tdraw.rectangle(
-            [(bbox[0] - pad_x, bbox[1] - pad_y), (bbox[2] + pad_x, bbox[3] + pad_y)],
-            fill=(8, 16, 28, 232),
+    # STEEL LEGS 라벨 오른쪽 끝에서 가장 가까운 수직 기둥(leg_xs[0]) 외곽까지만 짧은 수평 지시선 연결(관통 없음)
+    legs_rect = label_boxes[2][3]
+    legs_cy = label_boxes[2][2]
+    leg0_left_px = px(leg_xs[0] - leg_half_w)
+    if leg0_left_px > legs_rect[2] + px(6):
+        ldraw.line([(legs_rect[2] + px(2), legs_cy), (leg0_left_px - px(2), legs_cy)], fill=white, width=max(2, px(3)))
+        dot_r = max(3, px(5))
+        ldraw.rectangle(
+            [(leg0_left_px - dot_r, legs_cy - dot_r), (leg0_left_px + dot_r // 2, legs_cy + dot_r)],
+            fill=white,
         )
-        tdraw.text((cx, cy), text, fill=color, font=font, anchor=anchor)
 
-    draw_pill_tag("ICE CLIFF", 785, 712, color=white, font=font_md)
-    draw_pill_tag("STATION", 494, 988, color=white, font=font_md)
-    draw_pill_tag("DECK", 782, 1057, color=white, font=font_sm)
-    draw_pill_tag("WIND →", 162, 1070, color=cyan_line, font=font_md)
-    draw_pill_tag("AIR GAP", 164, 1150, color=cyan_line, font=font_sm)
-    draw_pill_tag("STEEL LEGS", 492, 1304, color=white, font=font_sm)
-    draw_pill_tag("BEDROCK", 492, 1396, color=white, font=font_md)
+    # 7) 최상단 레이어: 통일된 박스 모양·색·단일 글자 크기(>=32px) 라벨 4개만 표시
+    border_w = max(2, px(2))
+    for text, cx, cy, rect in label_boxes:
+        tdraw.rectangle(
+            [(rect[0], rect[1]), (rect[2], rect[3])],
+            fill=LABEL_BOX_FILL_RGBA,
+            outline=LABEL_BOX_BORDER_RGBA,
+            width=border_w,
+        )
+        tdraw.text((cx, cy), text, fill=white, font=label_font, anchor="mm")
 
     out_img = Image.alpha_composite(
         Image.alpha_composite(Image.alpha_composite(base, fill_layer), line_layer),
@@ -1332,19 +1472,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return ass_path
 
 
-def _synthesize_edge_tts(text, out_mp3, voice):
-    """저장소 기본 무료 음성(edge-tts)으로 영어 MP3 생성."""
+def _synthesize_edge_tts(text, out_mp3, voice, rate=None):
+    """저장소 기본 무료 음성(edge-tts)으로 영어 MP3 생성 (rate 예: '-8%')."""
     edge_bin = shutil.which("edge-tts")
+    norm_rate = normalize_tts_rate(rate) if rate is not None else None
+    rate_args = [f"--rate={norm_rate}"] if norm_rate and norm_rate not in ("+0%", "-0%", "0%") else []
     if edge_bin:
-        cmd = [edge_bin, "--voice", voice, "--text", text, "--write-media", out_mp3]
+        cmd = [edge_bin, "--voice", voice, *rate_args, "--text", text, "--write-media", out_mp3]
     elif importlib.util.find_spec("edge_tts") is not None:
-        cmd = [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text, "--write-media", out_mp3]
+        cmd = [sys.executable, "-m", "edge_tts", "--voice", voice, *rate_args, "--text", text, "--write-media", out_mp3]
     else:
         raise FileNotFoundError("edge-tts가 설치되어 있지 않습니다.")
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if p.returncode != 0 or not os.path.isfile(out_mp3) or os.path.getsize(out_mp3) < 500:
         raise RuntimeError(f"edge-tts 실패: {(p.stderr or p.stdout)[-240:]}")
-    return {"path": out_mp3, "engine": "edge-tts", "voice": voice}
+    return {"path": out_mp3, "engine": "edge-tts", "voice": voice, "rate": norm_rate or DEFAULT_TTS_RATE}
 
 
 def _synthesize_gtts(text, out_mp3):
@@ -1399,14 +1541,14 @@ def _synthesize_espeak(text, out_wav):
     return {"path": out_wav, "engine": eng, "voice": f"{eng} (en-us)"}
 
 
-def synthesize_narration_line(text, out_prefix, voice=DEFAULT_TTS_VOICE):
+def synthesize_narration_line(text, out_prefix, voice=DEFAULT_TTS_VOICE, rate=None):
     """무료·키 없는 영어 음성 합성 (edge-tts → gTTS → Windows SAPI → espeak-ng 순)."""
     errors = []
     mp3_path = f"{out_prefix}.mp3"
     wav_path = f"{out_prefix}.wav"
 
     try:
-        return _synthesize_edge_tts(text, mp3_path, voice)
+        return _synthesize_edge_tts(text, mp3_path, voice, rate=rate)
     except Exception as e:  # noqa: BLE001
         errors.append(f"edge-tts: {e}")
 
@@ -1963,11 +2105,19 @@ def format_beat_metrics_markdown(metrics):
         if ov_clips
         else "없음 (0개)"
     )
+    tts_rate = metrics.get("tts_rate")
+    tts_rate_line = (
+        f"- **TTS Rate**: `{tts_rate}` ({tts_rate_to_multiplier(tts_rate):.2f}x)"
+        if tts_rate
+        else "- **TTS Rate**: `+0%` (1.00x)"
+    )
     lines = [
         "## Beat Audio & Gap Metrics",
         "",
         f"- **Total Duration**: `{metrics.get('total_duration_sec')}s`",
         f"- **Total Speech / Silence**: `{metrics.get('total_speech_sec')}s` / `{metrics.get('total_silence_sec')}s` ({metrics.get('silence_ratio_pct')}%)",
+        f"- **Tail Silence**: `{metrics.get('tail_silence_sec', 0.0)}s`",
+        tts_rate_line,
         f"- **Max Intra-clip Gap**: `{metrics.get('max_intra_clip_gap_sec')}s` (over 0.4s: `{metrics.get('intra_gaps_over_0_4s')}`)",
         f"- **Max Clip-Boundary Gap**: `{metrics.get('max_boundary_gap_sec', 0.0)}s` (over 0.6s: `{metrics.get('boundary_gaps_over_0_6s', 0)}`)",
         f"- **Max Inter-beat Gap (all)**: `{metrics.get('max_all_gap_sec')}s` (over 0.4s: `{metrics.get('all_gaps_over_0_4s')}`)",
@@ -1991,14 +2141,16 @@ def format_beat_metrics_markdown(metrics):
     return "\n".join(lines) + "\n"
 
 
-def synthesize_raw_beat_items(norm_beats, work_dir, voice=DEFAULT_TTS_VOICE, tts_fn=None):
+def synthesize_raw_beat_items(norm_beats, work_dir, voice=DEFAULT_TTS_VOICE, tts_fn=None, tts_rate=None):
     """모든 비트의 음성을 1회 합성·무음 제거·길이 측정해 클립별로 묶어 반환."""
-    synth = tts_fn or synthesize_narration_line
     by_clip = {}
     for b in norm_beats:
         bi = b["beat_index"]
         raw_prefix = os.path.join(work_dir, f"beat_{bi}_raw")
-        tts_res = synth(b["text"], raw_prefix, voice)
+        if tts_fn is not None:
+            tts_res = tts_fn(b["text"], raw_prefix, voice)
+        else:
+            tts_res = synthesize_narration_line(b["text"], raw_prefix, voice, rate=tts_rate)
         trimmed_wav = os.path.join(work_dir, f"beat_{bi}_trim.wav")
         normalize_and_trim_speech(tts_res["path"], trimmed_wav)
         raw_dur = probe_audio_duration(trimmed_wav)
@@ -2020,19 +2172,24 @@ def compute_tightened_clip_speeds(
     base_windows,
     max_gap_sec=DEFAULT_BEAT_GAP_MAX_SEC,
     boundary_gap_max_sec=0.60,
+    tail_silence_max_sec=None,
     max_clip_speed=MAX_CLIP_TIMELAPSE_SPEED,
 ):
-    """클립 경계 무음 공백을 boundary_gap_max_sec(<=0.6초) 이하로 줄이기 위한 클립별 완만한 타임랩스 배속(1.0~1.25x) 계산."""
+    """클립 경계 무음 공백과 끝 꼬리 무음을 설정 상한 이하로 줄이기 위한 클립별 완만한 타임랩스 배속(1.0~max_clip_speed) 계산."""
     n = len(raw_durations)
     speeds = [1.0] * n
-    if not boundary_gap_max_sec or not raw_items_by_clip:
+    if (not boundary_gap_max_sec and tail_silence_max_sec is None) or not raw_items_by_clip:
         return speeds
 
     gap_cap = min(float(max_gap_sec), MAX_BEAT_GAP_SEC)
-    b_cap = float(boundary_gap_max_sec)
-    # 다음 클립 시작 패딩(0.05s) + 반올림 여유(0.10s)를 감안해 꼬리 공백 목표 설정
-    target_tail_mid = max(0.20, b_cap - BEAT_EDGE_PAD_SEC - 0.12)
-    target_tail_last = 1.15  # 마지막 클립은 엔딩 물러나기 호흡 유지
+    b_cap = float(boundary_gap_max_sec) if boundary_gap_max_sec is not None else 0.60
+    # 다음 클립 시작 패딩(0.05s) + FFmpeg 프레임 반올림 여유(0.04s)를 감안해 클립 끝 꼬리 목표 설정
+    target_tail_mid = max(0.05, b_cap - BEAT_EDGE_PAD_SEC - 0.04)
+    if tail_silence_max_sec is not None:
+        # 끝 프레임 인코딩 패딩(약 0.03~0.05s)을 감안해 설정 상한 이하 보장
+        target_tail_last = max(0.05, float(tail_silence_max_sec) - 0.06)
+    else:
+        target_tail_last = DEFAULT_TAIL_SILENCE_MAX_SEC
 
     for i in range(n):
         items = raw_items_by_clip.get(i) or []
@@ -2045,7 +2202,7 @@ def compute_tightened_clip_speeds(
         tail_pad = target_tail_last if i == n - 1 else target_tail_mid
         needed_win = BEAT_EDGE_PAD_SEC + speech_sum + intra_sum + tail_pad
         excess = win_len - needed_win
-        if excess > 0.15:
+        if excess > 0.02:
             orig_d = float(raw_durations[i])
             min_d = orig_d / float(max_clip_speed)
             target_d = max(min_d, orig_d - excess)
@@ -2064,10 +2221,11 @@ def prepare_beat_tracks(
     zoom_tiers=None,
     anchor_y_tiers=None,
     tts_fn=None,
+    tts_rate=None,
     fail_on_overflow=True,
     raw_items_by_clip=None,
 ):
-    """비트 배열을 클립별 구간 안에 순서대로 합성·배치(공백 <=0.4s, 최대 1.15배, 초과 시 자르지 않고 실패)."""
+    """비트 배열을 클립별 구간 안에 순서대로 합성·배치(공백 <=max_gap_sec, 최대 1.15배, 초과 시 자르지 않고 실패)."""
     if not beats:
         return []
     norm_beats = normalize_beats(beats, clip_count=len(windows))
@@ -2080,7 +2238,9 @@ def prepare_beat_tracks(
     framing_by_idx = {b["beat_index"]: fr for b, fr in zip(norm_beats, framings)}
 
     if raw_items_by_clip is None:
-        raw_items_by_clip = synthesize_raw_beat_items(norm_beats, work_dir, voice=voice, tts_fn=tts_fn)
+        raw_items_by_clip = synthesize_raw_beat_items(
+            norm_beats, work_dir, voice=voice, tts_fn=tts_fn, tts_rate=tts_rate
+        )
 
     tracks = []
     for clip_idx, (win_start, win_end) in enumerate(windows):
@@ -2459,7 +2619,7 @@ def build_callout_filters(
         y_ratio = float(co.get("y_ratio", DEFAULT_CALLOUT_Y_RATIO))
         target_y_ratio = co.get("target_y_ratio")
 
-        est_w = max(140, min(int(w * 0.72), int(round(len(display_text) * CALLOUT_FONT_SIZE * 0.68)) + 36))
+        est_w = max(144, min(int(w * 0.72), int(round(len(display_text) * CALLOUT_FONT_SIZE * 0.72)) + 48))
         left_min = 44 + est_w // 2
         right_max = max(left_min, right_safe_px - 10 - est_w // 2)
         cx = int(round(w * x_ratio))
@@ -2468,34 +2628,38 @@ def build_callout_filters(
         cy = max(top_safe_px + 12, min(bottom_safe_px - CALLOUT_FONT_SIZE - 40, cy))
 
         enable = f"between(t,{c_start:.3f},{c_end:.3f})"
-        line_w = max(120, min(est_w, right_safe_px - 60))
-        line_x = max(36, min(right_safe_px - line_w - 10, cx - line_w // 2))
-        line_y = cy + CALLOUT_FONT_SIZE + 12
+        box_w = max(136, min(est_w, right_safe_px - 60))
+        box_x = max(36, min(right_safe_px - box_w - 10, cx - box_w // 2))
+        box_y = max(top_safe_px + 4, cy - 12)
+        box_h = CALLOUT_FONT_SIZE + 22
+        line_y = box_y + box_h
 
         default_target_ratio = max(y_ratio + 0.16, DEFAULT_CALLOUT_TARGET_Y_RATIO)
         eff_target_ratio = float(target_y_ratio) if target_y_ratio is not None else default_target_ratio
         target_y = min(bottom_safe_px - 24, max(line_y + 44, int(round(h * eff_target_ratio))))
 
-        # 1) 위쪽 하늘 자리 흰 대문자 라벨 텍스트 (오른쪽 12%·아래 20%·위 8% 회피)
+        # 1) 통일된 라벨 박스(어두운 남색 바탕 + 2px 흰 테두리, 도해 라벨과 동일 스타일)
+        filters.append(
+            f"drawbox=x={box_x}:y={box_y}:w={box_w}:h={box_h}:color={LABEL_BOX_FILL_FFMPEG}:t=fill:enable='{enable}'"
+        )
+        filters.append(
+            f"drawbox=x={box_x}:y={box_y}:w={box_w}:h={box_h}:color={LABEL_BOX_BORDER_FFMPEG}:t=2:enable='{enable}'"
+        )
+        # 2) 위쪽 하늘 자리 흰 대문자 라벨 텍스트 (오른쪽 12%·아래 20%·위 8% 회피)
         filters.append(
             f"drawtext={font_spec}:text='{escape_ffmpeg_drawtext(display_text)}':"
-            f"fontcolor=white:fontsize={CALLOUT_FONT_SIZE}:borderw=2:bordercolor=black@0.80:"
-            f"box=1:boxcolor=black@0.42:boxborderw=8:"
+            f"fontcolor=white:fontsize={CALLOUT_FONT_SIZE}:borderw=0:box=0:"
             f"x={cx}-text_w/2:y={cy}:enable='{enable}'"
-        )
-        # 2) 얇은 흰 밑줄
-        filters.append(
-            f"drawbox=x={line_x}:y={line_y}:w={line_w}:h=3:color=white@0.95:t=fill:enable='{enable}'"
         )
 
         # 3) 종류별 지시선/화살표 (글자 상자는 하늘에 두고 얇은 선만 아래 대상까지 내림)
         if kind == "label":
-            stem_h = max(24, target_y - (line_y + 3))
+            stem_h = max(24, target_y - line_y)
             filters.append(
-                f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.92:t=fill:enable='{enable}'"
+                f"drawbox=x={cx - 1}:y={line_y}:w=3:h={stem_h}:color=white@0.95:t=fill:enable='{enable}'"
             )
             filters.append(
-                f"drawbox=x={cx - 5}:y={line_y + 3 + stem_h}:w=11:h=11:color=white@0.95:t=fill:enable='{enable}'"
+                f"drawbox=x={cx - 5}:y={line_y + stem_h - 5}:w=11:h=11:color=white@0.98:t=fill:enable='{enable}'"
             )
         elif kind == "arrow":
             if direction == "up":
@@ -2942,6 +3106,7 @@ def merge_clips(
     beats=None,
     overlays=None,
     voice=DEFAULT_TTS_VOICE,
+    tts_rate=None,
     duck_db=DEFAULT_DUCK_DB,
     max_narration_speed=MAX_NARRATION_SPEED,
     subtitle_max_chars=SUBTITLE_MAX_CHARS,
@@ -2952,6 +3117,7 @@ def merge_clips(
     anchor_y_tiers=None,
     beat_gap_max_sec=DEFAULT_BEAT_GAP_MAX_SEC,
     clip_boundary_gap_max_sec=None,
+    tail_silence_max_sec=None,
     extra_sources=None,
     fail_on_beat_overflow=True,
     tts_fn=None,
@@ -2997,15 +3163,16 @@ def merge_clips(
 
         if use_beats:
             raw_items_by_clip = synthesize_raw_beat_items(
-                norm_beats, work_dir, voice=voice, tts_fn=tts_fn
+                norm_beats, work_dir, voice=voice, tts_fn=tts_fn, tts_rate=tts_rate
             )
-            if clip_boundary_gap_max_sec is not None:
+            if clip_boundary_gap_max_sec is not None or tail_silence_max_sec is not None:
                 clip_speeds = compute_tightened_clip_speeds(
                     [float(x["duration"]) for x in infos],
                     raw_items_by_clip=raw_items_by_clip,
                     base_windows=base_plan["segment_windows"],
                     max_gap_sec=beat_gap_max_sec,
                     boundary_gap_max_sec=clip_boundary_gap_max_sec,
+                    tail_silence_max_sec=tail_silence_max_sec,
                 )
                 tightened_plan = build_filter_complex(
                     infos,
@@ -3030,6 +3197,7 @@ def merge_clips(
                 zoom_tiers=zoom_tiers,
                 anchor_y_tiers=anchor_y_tiers,
                 tts_fn=tts_fn,
+                tts_rate=tts_rate,
                 fail_on_overflow=fail_on_beat_overflow,
                 raw_items_by_clip=raw_items_by_clip,
             )
@@ -3149,6 +3317,8 @@ def merge_clips(
         if narration_tracks
         else None
     )
+    if beat_metrics is not None:
+        beat_metrics["tts_rate"] = tts_rate or DEFAULT_TTS_RATE
 
     return {
         "output": output_path,
@@ -3179,6 +3349,8 @@ def merge_clips(
         "duck_db": float(duck_db) if narration_tracks else None,
         "tts_engines": engines,
         "tts_voices": voices,
+        "tts_rate": tts_rate or DEFAULT_TTS_RATE,
+        "tail_silence_max_sec": tail_silence_max_sec,
         "narration_segments": narr_summary,
         "beat_metrics": beat_metrics,
         "previews": previews,
@@ -3300,6 +3472,7 @@ def process_folder(
         beats=job.get("beats"),
         overlays=job.get("overlays"),
         voice=voice_override or job.get("voice") or DEFAULT_TTS_VOICE,
+        tts_rate=job.get("tts_rate"),
         duck_db=job.get("duck_db", DEFAULT_DUCK_DB),
         max_narration_speed=job.get("max_narration_speed", MAX_NARRATION_SPEED),
         subtitle_max_chars=job.get("subtitle_max_chars", SUBTITLE_MAX_CHARS),
@@ -3310,6 +3483,7 @@ def process_folder(
         anchor_y_tiers=job.get("anchor_y_tiers"),
         beat_gap_max_sec=job.get("beat_gap_max_sec", DEFAULT_BEAT_GAP_MAX_SEC),
         clip_boundary_gap_max_sec=job.get("clip_boundary_gap_max_sec"),
+        tail_silence_max_sec=job.get("tail_silence_max_sec"),
         extra_sources=extra_sources,
         tts_fn=tts_fn,
         preview_dir=preview_dir,
