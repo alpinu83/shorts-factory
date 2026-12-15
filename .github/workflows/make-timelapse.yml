@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng > /dev/null
-          pip install -q --upgrade gdown edge-tts gTTS
+          pip install -q --upgrade gdown edge-tts gTTS pillow
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
@@ -253,6 +253,19 @@ jobs:
                   clip_probes.append(probe)
               else:
                   missing.append(f"{target_name} (source: {source_name})")
+
+          # Copy any extra alt_*.mp4 / non-slot mp4s (e.g. alt_low.mp4) into CLIP_DIR for beats[].source
+          slot_target_lowers = {t.lower() for t, _ in slot_sources}
+          copied_extras = []
+          for fn_lower, (orig_name, full, sz, digest) in sorted(by_lower.items()):
+              if fn_lower in slot_target_lowers:
+                  continue
+              dest = os.path.join(clip_dir, orig_name)
+              if not os.path.isfile(dest):
+                  shutil.copy2(full, dest)
+                  copied_extras.append(orig_name)
+          if copied_extras:
+              print("Copied extra source clips:", ", ".join(copied_extras))
 
           inventory = {
               "folder_id": folder_id,
@@ -458,6 +471,37 @@ jobs:
               grab_frame(mp4_path, c_mid, os.path.join(artifact_dir, "previews", fname))
               callout_captures[fname] = {"ts": c_mid, "text": co.get("display_text") or co.get("text")}
           result["callout_captures"] = callout_captures
+
+          diagram_captures = {}
+          for ov_idx, ov in enumerate(render.get("overlays") or [], start=1):
+              ov_s = float(ov["start_sec"])
+              ov_e = float(ov["end_sec"])
+              ov_mid = round(min(max(0.1, (ov_s + ov_e) * 0.5), max(0.1, total_dur - 0.2)), 2)
+              fname = f"diagram_{ov_idx}.png"
+              grab_frame(mp4_path, ov_mid, os.path.join(artifact_dir, fname))
+              diagram_captures[fname] = {"ts": ov_mid, "id": ov.get("id"), "type": ov.get("type")}
+          result["diagram_captures"] = diagram_captures
+
+          zoom_captures = {}
+          alt_captures = {}
+          for seg in render.get("narration_segments") or []:
+              bi = seg.get("beat_index")
+              if bi is None:
+                  continue
+              sc = float(seg.get("punch_scale", 1.0))
+              ay = seg.get("anchor_y")
+              mid = round(min(max(0.1, (float(seg["start_sec"]) + float(seg["end_sec"])) * 0.5), max(0.1, total_dur - 0.2)), 2)
+              if sc > 1.0 + 1e-3:
+                  zname = f"zoom_beat_{bi:02d}.png"
+                  grab_frame(mp4_path, mid, os.path.join(artifact_dir, "previews", zname))
+                  zoom_captures[zname] = {"ts": mid, "beat_index": bi, "scale": sc, "anchor_y": ay}
+              if seg.get("source") and seg.get("source") != f"clip_{seg.get('clip')}":
+                  aname = f"alt_beat_{bi:02d}_{seg['source']}.png"
+                  grab_frame(mp4_path, mid, os.path.join(artifact_dir, "previews", aname))
+                  alt_captures[aname] = {"ts": mid, "beat_index": bi, "source": seg.get("source")}
+          result["zoom_captures"] = zoom_captures
+          result["alt_captures"] = alt_captures
+
           with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
               json.dump(result, f, ensure_ascii=False, indent=2)
 
