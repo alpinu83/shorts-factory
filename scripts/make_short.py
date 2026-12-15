@@ -15,7 +15,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
 from youtube_upload import upload  # noqa: E402
-from visuals import commons_photo, still_clip, visual_events, viz_style  # noqa: E402
+from visuals import commons_photo, commons_search, still_clip, visual_events, viz_style  # noqa: E402
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) CEO-Shorts/1.0 (+https://alpinu83.github.io/shorts-factory/)"
 HUB = os.environ.get("HUB_URL", "https://ai-ceo-hub.onrender.com").rstrip("/")
@@ -57,22 +57,57 @@ def tts(text, out, rate):
     return "gtts"
 
 
+class NoBackgroundError(RuntimeError):
+    """단색 대체 화면을 막기 위해 배경 확보 실패 시 즉시 중단."""
+
+
 _bg_cache = {}
+_bg_meta = {}
 HIST_PATH = os.environ.get("CLIP_HISTORY", "clip_history.json")
 try:
-    _history = json.load(open(HIST_PATH, encoding="utf-8"))
+    with open(HIST_PATH, encoding="utf-8") as _hf:
+        _history = json.load(_hf)
 except Exception:  # noqa: BLE001
     _history = []
 _blocked = set(_history)  # 이전 영상·이번 실행의 다른 편에서 이미 쓴 배경
+_job_used = []  # 현재 편에서 실제로 선택한 배경 ID(순서 유지, 같은 편 중복 방지)
+_batch_used = []  # 이번 실행에서 이미 끝난 다른 편들이 쓴 배경 ID(순서 유지)
+_run_new = []  # 업로드 성공한 편들이 쓴 배경 ID(이력 끝으로 이동·추가)
+
+PIXABAY_PER_PAGE = 50
+PIXABAY_MAX_PAGES = 3
+# 대체 검색어는 서울·한국 도시 영상만 (외국 해안 도시 등 오매칭 방지)
+FALLBACK_QUERIES = ["seoul city", "seoul night", "seoul", "korea city", "korea"]
+KOREA_TAG_RE = re.compile(
+    r"\b(seoul|korea|korean|busan|incheon|gangnam|namsan|hangang|yeouido|gwanghwamun|gyeongbokgung|myeongdong|daegu|daejeon|gwangju|jeju|suwon|sejong)\b",
+    re.I,
+)
+
+
+def _record_clip_used(cid):
+    _used.add(cid)
+    if cid not in _job_used:
+        _job_used.append(cid)
+
+
+def _clip_age_rank(cid):
+    """이력에서 얼마나 오래됐는지 순위(작을수록 오래됨). 이번 실행 다른 편에서 막 쓴 것은 가장 뒤."""
+    if cid in _batch_used:
+        return len(_history) + _batch_used.index(cid)
+    for idx in range(len(_history) - 1, -1, -1):
+        if _history[idx] == cid:
+            return idx
+    return len(_history) + len(_batch_used)
 
 
 def save_history():
-    keep = (_history + [i for i in _run_new if i not in _history])[-800:]
+    # 새로 쓴 배경은 추가하고, 재사용한 옛 배경은 맨 뒤(최근 사용)로 옮겨 다음 순환 때 같은 배경만 반복되지 않게 함
+    touched = list(dict.fromkeys(_run_new))
+    touched_set = set(touched)
+    keep = ([i for i in _history if i not in touched_set] + touched)[-800:]
     with open(HIST_PATH, "w", encoding="utf-8") as f:
         json.dump(keep, f)
-
-
-_run_new = []
+    return keep
 # 뉴스와 안 맞는 배경(그린스크린·동물·만화 등)은 거름
 BAD_TAGS = ["green screen", "greenscreen", "chroma", "animal", "lizard", "reptile", "insect", "snake", "cartoon", "animation", "matrix", "binary", "abstract", "fire", "flame", "fireworks", "forest", "snow", "christmas", "beach", "sea waves", "cards", "poker", "casino", "gambling", "dice",
             # 12/3 오매칭 사례(록 공연 무대·빨간 하트 등) 차단
@@ -86,8 +121,42 @@ PLACE_RE = re.compile(r"seoul|korea|gwanghwamun|namsan|han river|yeouido|cheong 
 BROAD_PLACE_RE = re.compile(r"^(south )?(seoul|korea|korean)( (city|street|streets|night|skyline|traffic|people|crowd|downtown|road))?$", re.I)
 
 
-def commons_clip(query, seg, tag):
+def _reuse_commons_photo(query):
+    """새 위키미디어 사진이 없을 때 이력에서 가장 오래된 사진(이번 편 미사용)을 재사용."""
+    pool = []
+    seen = set()
+    for q in [x.strip() for x in str(query or "").split(",") if x.strip()]:
+        for h in commons_search(q, UA):
+            hid = h["id"]
+            if hid in _job_used or hid in seen:
+                continue
+            seen.add(hid)
+            pool.append((q, h))
+    if not pool:
+        return None
+    pool.sort(key=lambda item: (_clip_age_rank(item[1]["id"]), -item[1]["score"], item[1]["rank"]))
+    for q, h in pool[:3]:
+        ext = ".png" if h["url"].lower().endswith(".png") else ".jpg"
+        path = f"wc_{h['id'][3:]}{ext}"
+        try:
+            if not (os.path.exists(path) and os.path.getsize(path) > 1000):
+                req = urllib.request.Request(h["url"], headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
+                    f.write(r.read())
+            if os.path.getsize(path) <= 1000:
+                os.remove(path)
+                continue
+            print(f"위키미디어 사진 재사용(가장 오래된 이력, '{q}'): {h['title'][:70]} · 순위 {_clip_age_rank(h['id'])}")
+            return path, h
+        except Exception as e:  # noqa: BLE001
+            print(f"위키미디어 재사용 내려받기 실패({h['title'][:40]}): {type(e).__name__}")
+    return None
+
+
+def commons_clip(query, seg, tag, allow_reuse=False):
     got = commons_photo(query, _used, UA)
+    if not got and allow_reuse:
+        got = _reuse_commons_photo(query)
     if not got:
         return None
     img, info = got
@@ -96,49 +165,165 @@ def commons_clip(query, seg, tag):
     except Exception as e:  # noqa: BLE001
         print(f"사진 장면 실패({info['title'][:40]}): {str(e)[:160]}")
         return None
+    _record_clip_used(info["id"])
     _wc_credits.append(info)
     return out
+
+
+def _has_korea_tag(hit):
+    return bool(KOREA_TAG_RE.search(str(hit.get("tags", ""))))
+
+
+def _pick_video_url(hit):
+    vids = hit.get("videos") or {}
+    for size in ("medium", "small", "large", "tiny"):
+        v = vids.get(size)
+        if isinstance(v, dict) and v.get("url"):
+            return v["url"]
+    return ""
+
+
+def _pixabay_hits(key, q, target_pages=1):
+    """Pixabay 영상 검색 결과를 page 1..target_pages까지 누적 캐시해서 반환."""
+    meta = _bg_meta.setdefault(q, {"pages": 0, "exhausted": False})
+    hits = _bg_cache.setdefault(q, [])
+    seen_ids = {h.get("id") for h in hits}
+    while meta["pages"] < target_pages and not meta["exhausted"]:
+        next_page = meta["pages"] + 1
+        params = {
+            "key": key,
+            "q": q,
+            "per_page": PIXABAY_PER_PAGE,
+            "page": next_page,
+            "safesearch": "true",
+        }
+        url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode(params)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+            page_hits = data.get("hits", [])
+            total_hits = int(data.get("totalHits") or 0)
+        except Exception as e:  # noqa: BLE001
+            print(f"pixabay 검색 실패({q} p{next_page}): {type(e).__name__}")
+            meta["exhausted"] = True
+            break
+        meta["pages"] = next_page
+        for h in page_hits:
+            hid = h.get("id")
+            if hid is not None and hid not in seen_ids:
+                seen_ids.add(hid)
+                hits.append(h)
+        if len(page_hits) < PIXABAY_PER_PAGE or (total_hits and next_page * PIXABAY_PER_PAGE >= total_hits):
+            meta["exhausted"] = True
+    return hits
+
+
+def _filter_pixabay_hits(hits, q, skip, require_korea=False):
+    out = []
+    words = [w for w in q.lower().split() if len(w) > 2]
+    for h in hits:
+        hid = h.get("id")
+        if hid is None or hid in skip:
+            continue
+        if not _pick_video_url(h):
+            continue
+        tags = str(h.get("tags", "")).lower()
+        if any(b in tags for b in BAD_TAGS):
+            continue
+        if require_korea and not _has_korea_tag(h):
+            continue
+        if words and not all(w in tags for w in words):
+            continue
+        out.append(h)
+    return out
+
+
+def _download_pixabay(candidates):
+    for h in candidates[:5]:
+        url = _pick_video_url(h)
+        if not url:
+            continue
+        path = f"bg_{h['id']}.mp4"
+        try:
+            if not (os.path.exists(path) and os.path.getsize(path) > 1000):
+                req = urllib.request.Request(url, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
+                    f.write(r.read())
+            if os.path.getsize(path) <= 1000:
+                os.remove(path)
+                continue
+            return h, path
+        except Exception as e:  # noqa: BLE001
+            print(f"pixabay 내려받기 실패(id={h['id']}): {type(e).__name__}")
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    return None, None
+
+
+def _recycle_pixabay(key, queries, min_dur, skip, require_korea=False):
+    """새 배경이 고갈됐을 때 이력에서 가장 오래된 배경을 골라 내려받기."""
+    pool = []
+    seen = set()
+    q_of = {}
+    for q in queries:
+        raw = _pixabay_hits(key, q, target_pages=PIXABAY_MAX_PAGES)
+        for h in _filter_pixabay_hits(raw, q, skip, require_korea=require_korea):
+            hid = h["id"]
+            if hid in seen:
+                continue
+            seen.add(hid)
+            q_of[hid] = q
+            pool.append(h)
+    if not pool:
+        return None, None
+    long_enough = [h for h in pool if h.get("duration", 0) >= min_dur] or pool
+    long_enough.sort(key=lambda h: (_clip_age_rank(h["id"]), -h.get("views", 0)))
+    h, path = _download_pixabay(long_enough)
+    if h:
+        label = "대체 한국 영상" if require_korea else "원검색어"
+        print(f"배경 재사용({label}, 가장 오래된 이력): q='{q_of[h['id']]}' id={h['id']} 순위={_clip_age_rank(h['id'])}")
+    return h, path
 
 
 def pixabay_video(keywords, min_dur, exclude=None):
     key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key:
         return None
-    # 대체 검색어에서 'crowd' 제거(공연장 군중 영상이 잡혔음) → 도시 풍경으로만 대체
-    cands = [k for k in keywords.split(",")] + ["seoul city", "city skyline", "city"]
-    seen_q = []
-    for q in cands:
-        q = q.strip()
-        if not q or q in seen_q:
-            continue
-        seen_q.append(q)
-        if q not in _bg_cache:
-            url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode({"key": key, "q": q, "per_page": 50, "safesearch": "true"})
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-                with urllib.request.urlopen(req, timeout=30) as r:
-                    _bg_cache[q] = json.load(r).get("hits", [])
-            except Exception as e:  # noqa: BLE001
-                print(f"pixabay 검색 실패({q}): {type(e).__name__}")
-                _bg_cache[q] = []
-        skip = _used if exclude is None else exclude
-        hits = [h for h in _bg_cache[q] if h["id"] not in skip and not any(b in str(h.get("tags", "")).lower() for b in BAD_TAGS)]
-        # 태그에 검색어가 실제로 들어 있는 영상 우선 (예: seoul 검색이면 seoul 태그)
-        words = [w for w in q.lower().split() if len(w) > 2]
-        tagged = [h for h in hits if all(w in str(h.get("tags", "")).lower() for w in words)]
-        if words and not tagged:
-            continue
-        hits = tagged or hits
-        long_enough = [h for h in hits if h.get("duration", 0) >= min_dur] or hits
-        long_enough.sort(key=lambda h: -h.get("views", 0))
-        if long_enough:
-            h = random.choice(long_enough[:10])
-            _used.add(h["id"])
-            v = h["videos"].get("medium") or h["videos"].get("small") or h["videos"].get("large")
-            path = f"bg_{h['id']}.mp4"
-            req = urllib.request.Request(v["url"], headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
-                f.write(r.read())
+    primary_qs = []
+    for k in str(keywords or "").split(","):
+        q = k.strip()
+        if q and q not in primary_qs:
+            primary_qs.append(q)
+    fallback_qs = [q for q in FALLBACK_QUERIES if q not in primary_qs]
+    skip = _used if exclude is None else exclude
+    # 1단계: 새 배경 찾기 (원검색어 → 서울/한국 대체 검색어, 각 최대 3페이지까지 탐색)
+    for q, is_fallback in [(q, False) for q in primary_qs] + [(q, True) for q in fallback_qs]:
+        for page in range(1, PIXABAY_MAX_PAGES + 1):
+            raw = _pixabay_hits(key, q, target_pages=page)
+            hits = _filter_pixabay_hits(raw, q, skip, require_korea=is_fallback)
+            if hits:
+                long_enough = [h for h in hits if h.get("duration", 0) >= min_dur] or hits
+                long_enough.sort(key=lambda h: -h.get("views", 0))
+                top = long_enough[:10]
+                chosen = random.choice(top)
+                ordered = [chosen] + [x for x in top if x is not chosen]
+                h, path = _download_pixabay(ordered)
+                if h:
+                    _record_clip_used(h["id"])
+                    _credits.append(h.get("user") or "Pixabay")
+                    return path
+            if _bg_meta.get(q, {}).get("exhausted"):
+                break
+    # 2단계: 새 배경이 모두 바닥나면 이력 중 가장 오래된 배경을 재사용 (이번 편에서 이미 쓴 배경은 제외)
+    recycle_skip = set(_job_used) if exclude is None else set(exclude)
+    for qs, req_kr in ((primary_qs, False), (fallback_qs, True)):
+        h, path = _recycle_pixabay(key, qs, min_dur, recycle_skip, require_korea=req_kr)
+        if h:
+            _record_clip_used(h["id"])
             _credits.append(h.get("user") or "Pixabay")
             return path
     return None
@@ -265,7 +450,7 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
     ass = f"s{i}.ass"
     visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else None
     write_ass(ass, title, scene["text"], dur, subs=scene.get("subs"), card=scene.get("card"), title_lines=title_lines, fmt=fmt, view=bool(scene.get("view")), visual=visual)
-    kw = scene.get("keywords") or "city"
+    kw = scene.get("keywords") or "seoul city"
     out = f"scene{i}.mp4"
     base = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps=30"
     look = f"eq=brightness=-0.12:saturation=0.85,subtitles={ass}"
@@ -289,19 +474,18 @@ def make_scene(i, scene, title, rate, title_lines=None, fmt=None):
         if not b:
             b = pixabay_video(kw, seg)
         if not b and (photo_q or place):
-            b = commons_clip(photo_q or place, seg, f"{i}_{k}")
+            b = commons_clip(photo_q or place, seg, f"{i}_{k}", allow_reuse=True)
         if b:
             bgs.append(b)
-    inputs, parts = [], []
     if not bgs:
-        inputs = ["-f", "lavfi", "-i", f"color=c=0x1a1a2e:s={W}x{H}:r=30"]
-        parts = [f"[0:v]{base}[c0]"]
-    else:
-        seg = dur / len(bgs)
-        zf = zoom_filter(seg, zoom_in=(i % 2 == 0))
-        for k, b in enumerate(bgs):
-            inputs += ["-stream_loop", "-1", "-i", b]
-            parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS,{zf}[c{k}]")
+        raise NoBackgroundError(f"장면 {i + 1} 배경 확보 실패(단색 금지): keywords={kw!r}, photo={photo_q!r}")
+    print(f"[장면 {i + 1}] 배경 {len(bgs)}개: {', '.join(bgs)}")
+    inputs, parts = [], []
+    seg = dur / len(bgs)
+    zf = zoom_filter(seg, zoom_in=(i % 2 == 0))
+    for k, b in enumerate(bgs):
+        inputs += ["-stream_loop", "-1", "-i", b]
+        parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS,{zf}[c{k}]")
     nv = max(1, len(bgs))
     joined = "".join(f"[c{k}]" for k in range(nv))
     fc = ";".join(parts) + (f";{joined}concat=n={nv}:v=1:a=0[cv]" if nv > 1 else ";[c0]null[cv]") + f";[cv]{look}[v];[{nv}:a]apad=pad_dur=0.15[a]"
@@ -316,6 +500,7 @@ def render(job):
         random.seed(str(job.get("id", title)))  # 같은 대본이면 시험·실제 제작 화면이 같도록
         _used.clear()
         _used.update(_blocked)
+        _job_used.clear()
         _credits.clear()
         _wc_credits.clear()
         parts, total, engines = [], 0.0, set()
@@ -327,9 +512,13 @@ def render(job):
         if total <= 58.5:
             break
         print(f"길이 {total:.1f}초 → 더 빠르게 다시 낭독")
-    new_ids = [x for x in _used if x not in _blocked]
-    _blocked.update(new_ids)  # 같은 실행의 다른 편과 겹치지 않게
-    job["_new_clips"] = new_ids  # 업로드에 성공한 편만 배경 기록에 남김
+    picked = list(dict.fromkeys(_job_used))
+    _blocked.update(picked)  # 같은 실행의 다른 편과 겹치지 않게
+    for cid in picked:
+        if cid in _batch_used:
+            _batch_used.remove(cid)
+        _batch_used.append(cid)
+    job["_new_clips"] = picked  # 업로드에 성공한 편만 배경 기록에 남김
     with open("list.txt", "w") as f:
         f.write("\n".join(f"file '{p}'" for p in parts))
     final = f"short_{job['id']}.mp4"
@@ -403,13 +592,13 @@ def make_wide_scene(i, scene, heading, rate, used_local):
             if m:
                 used_local.add(int(m.group(1)))
     if not bgs:
-        inputs, parts = ["-f", "lavfi", "-i", f"color=c=0x1a1a2e:s={WW}x{WH}:r=30"], [f"[0:v]{base}[c0]"]
-    else:
-        inputs, parts = [], []
-        seg = dur / len(bgs)
-        for k, b in enumerate(bgs):
-            inputs += ["-stream_loop", "-1", "-i", b]
-            parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS[c{k}]")
+        raise NoBackgroundError(f"주간 정리 장면 {i + 1} 배경 확보 실패(단색 금지): keywords={scene.get('keywords')!r}")
+    print(f"[주간 장면 {i + 1}] 배경 {len(bgs)}개: {', '.join(bgs)}")
+    inputs, parts = [], []
+    seg = dur / len(bgs)
+    for k, b in enumerate(bgs):
+        inputs += ["-stream_loop", "-1", "-i", b]
+        parts.append(f"[{k}:v]{base},trim=duration={seg + 0.05:.2f},setpts=PTS-STARTPTS[c{k}]")
     nv = max(1, len(bgs))
     joined = "".join(f"[c{k}]" for k in range(nv))
     fc = ";".join(parts) + (f";{joined}concat=n={nv}:v=1:a=0[cv]" if nv > 1 else ";[c0]null[cv]") + f";[cv]{look}[v];[{nv}:a]apad=pad_dur=0.4[a]"
@@ -422,6 +611,7 @@ def render_weekly(job):
     random.seed(str(job.get("id", script["title"])))
     _used.clear()
     _used.update(_blocked)
+    _job_used.clear()
     _credits.clear()
     used_local = set()
     parts, chapters, total, engines, i = [], [], 0.0, set(), 0
@@ -433,9 +623,13 @@ def render_weekly(job):
             total += d
             engines.add(eng)
             i += 1
-    new_ids = [x for x in _used if x not in _blocked]
-    _blocked.update(new_ids)
-    _run_new.extend(new_ids)
+    picked = list(dict.fromkeys(_job_used))
+    _blocked.update(picked)
+    for cid in picked:
+        if cid in _batch_used:
+            _batch_used.remove(cid)
+        _batch_used.append(cid)
+    job["_new_clips"] = picked
     with open("wlist.txt", "w") as f:
         f.write("\n".join(f"file '{p}'" for p in parts))
     final = f"weekly_{job['id']}.mp4"
@@ -547,7 +741,8 @@ def report(job_id, body):
 
 
 def main():
-    jobs = json.load(open(sys.argv[1], encoding="utf-8"))
+    with open(sys.argv[1], encoding="utf-8") as _jf:
+        jobs = json.load(_jf)
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', '')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     failed = 0
     for job in jobs:
@@ -560,6 +755,7 @@ def main():
                     continue
                 # 공개 전환은 대표님이 Studio에서 직접 (제작기는 항상 비공개, approved 미전달)
                 res = upload(final, s["title"][:100], describe_weekly(job, chapters), privacy="private", tags=[h.lstrip("#") for h in s.get("hashtags", [])][:10])
+                _run_new.extend(job.get("_new_clips", []))
                 report(job["id"], {"ok": True, "videoId": res["videoId"], "url": f"https://youtu.be/{res['videoId']}", "channelTitle": res.get("channelTitle"), "privacy": res.get("privacy"), "durationSec": round(dur, 1), "runUrl": run_url, "tts": sorted(engines)})
                 continue
             final, dur, engines = render(job)
@@ -592,8 +788,8 @@ def main():
             print(f"[실패] {job.get('id')}: {type(e).__name__}: {str(e)[:300]}")
             report(job["id"], {"ok": False, "error": f"{type(e).__name__}: {str(e)[:300]}", "runUrl": run_url})
     if os.environ.get("DRY_RUN", "").strip() not in ("1", "yes", "true"):
-        save_history()
-        print(f"배경 기록 저장: 새 영상 {len(_run_new)}개, 누적 {min(800, len(_history) + len(_run_new))}개")
+        kept = save_history()
+        print(f"배경 기록 저장: 이번 사용 {len(_run_new)}개, 누적 {len(kept)}개")
     if failed:
         sys.exit(f"{failed}건 실패")
 
