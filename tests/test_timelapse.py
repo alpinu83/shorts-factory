@@ -183,7 +183,7 @@ class TimelapseUnitTest(unittest.TestCase):
             self.assertEqual(loaded["max_narration_speed"], 1.15)
             self.assertEqual(loaded["subtitle_max_chars"], 32)
 
-    def test_ep001_job_file_valid_with_7_narration_lines(self):
+    def test_ep001_job_file_valid_with_21_beats_and_4_callouts(self):
         ep001_path = os.path.join(os.path.dirname(__file__), "..", "jobs", "timelapse", "ep001.json")
         self.assertTrue(os.path.isfile(ep001_path))
         with open(ep001_path, encoding="utf-8") as f:
@@ -194,13 +194,105 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertIn("AI Concept Timelapse", loaded["title"])
         self.assertTrue(loaded["description"].startswith(make_timelapse.AI_DISCLAIMER_LINE))
         self.assertEqual(loaded["hashtags"], ["#timelapse", "#engineering", "#AIvideo", "#Shorts"])
-        self.assertEqual(len(loaded["narration"]), 7)
-        for line in loaded["narration"]:
-            self.assertTrue(line.strip())
-            wrapped = make_timelapse.wrap_subtitle_lines(line, max_chars=loaded["subtitle_max_chars"])
+        self.assertGreaterEqual(loaded["subtitle_pos_ratio"], 0.14)
+        self.assertLessEqual(loaded["subtitle_pos_ratio"], 0.20)
+        self.assertEqual(loaded["subtitle_max_chunk_sec"], 2.0)
+        self.assertEqual(loaded["zoom_tiers"], [1.0, 1.18, 1.3])
+        self.assertEqual(loaded["anchor_y_tiers"], [0.35, 0.5, 0.62])
+        self.assertLessEqual(loaded["beat_gap_max_sec"], 0.15)
+        self.assertLessEqual(loaded["clip_boundary_gap_max_sec"], 0.20)
+        self.assertIsNotNone(loaded["tail_silence_max_sec"])
+        self.assertLessEqual(loaded["tail_silence_max_sec"], 0.40)
+
+        beats = loaded["beats"]
+        self.assertEqual(len(beats), 21)
+        # 클립 0~6 각 3비트씩 배치 확인
+        for c in range(7):
+            clip_beats = [b for b in beats if b["clip"] == c]
+            self.assertEqual(len(clip_beats), 3)
+        self.assertEqual(beats[0]["text"], "This research station is built inside a cliff of ice.")
+        self.assertEqual(beats[-1]["text"], "Would you spend a winter here?")
+
+        # A: 3단계 확대(1.00/1.18/1.30, <=1.30) + 기준점 + 같은 단계 연속 금지
+        prev_scale = None
+        for b in beats:
+            self.assertIn(b["scale"], (1.0, 1.18, 1.3))
+            self.assertLessEqual(b["scale"], 1.30)
+            self.assertIn(b["anchor_y"], (0.35, 0.5, 0.58, 0.62, 0.66))
+            if prev_scale is not None:
+                self.assertNotEqual(b["scale"], prev_scale)
+            prev_scale = b["scale"]
+
+        # v3: b12~b17 시점 다양화(1.00/1.18/1.30 × 35/50/62%, 연속 같은 조합 금지, 연속 5비트 안 3개 이상 조합)
+        b12_17 = [(b["scale"], b["anchor_y"]) for b in beats[12:18]]
+        for sc, ay in b12_17:
+            self.assertIn(sc, (1.0, 1.18, 1.3))
+            self.assertIn(ay, (0.35, 0.5, 0.62))
+        for i in range(1, len(b12_17)):
+            self.assertNotEqual(b12_17[i], b12_17[i - 1])
+        for start_i in range(len(b12_17) - 4):
+            self.assertGreaterEqual(len(set(b12_17[start_i:start_i + 5])), 3)
+
+        # B: 사건 비트 움직임(clip_3 [1] beat 9 push_in 6%/s; clip_6 [2]~[3]은 alt_orbit 움직임으로 대체)
+        motion_beats = [(b["beat_index"], b["motion"]) for b in beats if b["motion"]]
+        self.assertEqual(
+            motion_beats,
+            [
+                (9, {"type": "push_in", "rate_per_sec": 0.06}),
+            ],
+        )
+        # 2단계 업그레이드 클립 배치 (alt_low, alt_top, alt_orbit)
+        alt_beats = [(b["beat_index"], b["source"]) for b in beats if b.get("source")]
+        self.assertEqual(
+            alt_beats,
+            [
+                (8, "alt_low"),
+                (11, "alt_top"),
+                (19, "alt_orbit"),
+                (20, "alt_orbit"),
+            ],
+        )
+
+        # C: 단면 도해 1장(clip_3 [2] beat 10, 약 2.8초 — beat 9 GAP 영상 라벨과 겹치지 않음)
+        self.assertEqual(len(loaded["overlays"]), 1)
+        ov = loaded["overlays"][0]
+        self.assertEqual(ov["type"], "cross_section")
+        self.assertEqual((ov["start_beat"], ov["end_beat"]), (10, 10))
+        self.assertAlmostEqual(ov["duration_sec"], 2.8, delta=0.3)
+
+        # 모든 비트가 32자 이하, 1~2줄 이내로 줄바꿈되는지 확인
+        for b in beats:
+            self.assertTrue(b["text"].strip())
+            wrapped = make_timelapse.wrap_subtitle_lines(b["text"], max_chars=loaded["subtitle_max_chars"])
             self.assertGreaterEqual(len(wrapped), 1)
+            self.assertLessEqual(len(wrapped), 2)
             for seg in wrapped:
                 self.assertLessEqual(len(seg), loaded["subtitle_max_chars"])
+
+        # D: 한 단어/짧은 라벨 4개 (ICE CLIFF, LEGS, GAP, MODULE, 각 1.5~2.5초)
+        callouts = [(b["clip"], b["beat_index"], b["callout"]) for b in beats if b["callout"]]
+        self.assertEqual(len(callouts), 4)
+        self.assertEqual(
+            [(c, co["display_text"], co["kind"]) for c, _, co in callouts],
+            [
+                (0, "ICE CLIFF", "label"),
+                (2, "LEGS", "label"),
+                (3, "GAP", "label"),
+                (3, "MODULE", "label"),
+            ],
+        )
+        sub_bounds = make_timelapse.compute_subtitle_block_bounds(
+            subtitle_pos_ratio=loaded["subtitle_pos_ratio"], line_count=2
+        )
+        for _, _, co in callouts:
+            self.assertGreaterEqual(co["duration_sec"], 1.5)
+            self.assertLessEqual(co["duration_sec"], 2.5)
+            self.assertGreaterEqual(co["y_ratio"], 0.25)
+            self.assertLessEqual(co["y_ratio"], 0.32)
+            # 라벨 글자가 자막 블록과 겹치지 않음
+            self.assertGreater(int(round(1920 * co["y_ratio"])), sub_bounds["bottom_y"] + 20)
+            self.assertIsNotNone(co["target_y_ratio"])
+            self.assertGreater(co["target_y_ratio"], co["y_ratio"])
 
     def test_wrap_subtitle_lines_respects_32_chars_and_balances(self):
         short = "Ice cliff anchors are set."
@@ -249,16 +341,85 @@ class TimelapseUnitTest(unittest.TestCase):
                 content = f.read()
         self.assertIn("PlayResX: 1080", content)
         self.assertIn("PlayResY: 1920", content)
-        # 굵은(-1) 흰 글씨(&H00FFFFFF) + 검은 테두리(&H00000000) + 하단 3분의 1 위(MarginV=640)
-        self.assertIn("&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,", content)
-        self.assertIn(",2,60,60,640,1", content)
+        # 기존 56px 대비 약 15% 축소(48px) + 굵은(-1) 흰 글씨 + 검은 테두리 + 배경 상자 없음(BorderStyle=1)
+        self.assertEqual(make_timelapse.SUBTITLE_FONT_SIZE, 48)
+        self.assertIn(",48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,", content)
+        self.assertIn(",1,5,2,5,54,140,", content)
         dialogue_lines = [ln for ln in content.splitlines() if ln.startswith("Dialogue:")]
         self.assertGreaterEqual(len(dialogue_lines), 2)
-        # 모든 자막 줄이 32자 이하인지 확인
+        # 모든 자막 이벤트는 최대 2줄, 각 줄 32자 이하, 위쪽 하늘 자리(y=346) 중앙 정렬
         for dl in dialogue_lines:
-            body = dl.split(",,", 2)[-1]
-            for seg_line in body.split("\\N"):
+            body_raw = dl.split(",,", 2)[-1]
+            self.assertIn("{\\an5\\pos(497,346)}", body_raw)
+            body = re.sub(r"\{[^}]*\}", "", body_raw)
+            seg_lines = body.split("\\N")
+            self.assertLessEqual(len(seg_lines), 2)
+            for seg_line in seg_lines:
                 self.assertLessEqual(len(seg_line), 32)
+
+    def test_subtitle_block_avoids_top_8_bottom_20_and_right_12_percent(self):
+        # 위 8%(154px), 아래 20%(1536px~1920px), 오른쪽 12%(950px~1080px) 안전영역 검증
+        w, h = 1080, 1920
+        top_limit = math.ceil(h * 0.08)
+        bottom_limit = math.floor(h * 0.80)
+        right_limit = math.floor(w * 0.88)
+
+        self.assertEqual(make_timelapse.DEFAULT_SUBTITLE_POS_RATIO, 0.18)
+        for ratio in (0.12, 0.18, 0.22, 0.65, 0.76):
+            for line_cnt in (1, 2):
+                with self.subTest(ratio=ratio, line_cnt=line_cnt):
+                    b = make_timelapse.compute_subtitle_block_bounds(
+                        width=w, height=h, subtitle_pos_ratio=ratio, line_count=line_cnt
+                    )
+                    self.assertGreaterEqual(b["top_y"], top_limit)
+                    self.assertLessEqual(b["bottom_y"], bottom_limit)
+                    self.assertLessEqual(b["right_x"], right_limit)
+                    self.assertGreaterEqual(b["left_x"], 0)
+                    # 가운데 기준 위치가 안전영역 내에서 정확히 유지되는지 확인
+                    self.assertAlmostEqual((b["top_y"] + b["bottom_y"]) / 2.0, b["center_y"], delta=1.0)
+
+        # 실제 생성된 ASS 파일에서 \pos(cx, cy)와 MarginR이 안전영역을 지키는지 검증
+        tracks = [
+            {
+                "beat_index": 0,
+                "clip": 0,
+                "text": "This research station is built inside a cliff of ice.",
+                "window_start_sec": 0.0,
+                "window_end_sec": 7.35,
+                "start_sec": 0.05,
+                "end_sec": 2.40,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = os.path.join(td, "safe.ass")
+            make_timelapse.write_timelapse_ass(ass_path, tracks, width=w, height=h, subtitle_pos_ratio=0.18)
+            with open(ass_path, encoding="utf-8") as f:
+                content = f.read()
+        style_m = re.search(r"^Style: Sub,([^\r\n]+)$", content, flags=re.M)
+        self.assertIsNotNone(style_m)
+        fields = style_m.group(1).split(",")
+        # Format: Fontname(0), Fontsize(1), ..., BorderStyle(14), ..., MarginL(18), MarginR(19), MarginV(20)
+        self.assertEqual(int(fields[1]), 48)
+        self.assertEqual(int(fields[14]), 1)  # 배경 상자 없음
+        margin_l = int(fields[18])
+        margin_r = int(fields[19])
+        self.assertLessEqual(w - margin_r, right_limit)
+        self.assertGreaterEqual(margin_l, 40)
+
+        pos_m = re.search(r"\\pos\((\d+),(\d+)\)", content)
+        self.assertIsNotNone(pos_m)
+        cx, cy = int(pos_m.group(1)), int(pos_m.group(2))
+        self.assertAlmostEqual(cy, round(h * 0.18), delta=2)
+        half_w = (w - margin_l - margin_r) // 2
+        self.assertLessEqual(cx + half_w, right_limit)
+        half_h = make_timelapse.compute_subtitle_block_bounds(w, h, 0.18, line_count=2)["block_height"] // 2
+        self.assertGreaterEqual(cy - half_h, top_limit)
+        self.assertLessEqual(cy + half_h, bottom_limit)
+
+        # 안전영역 밖 비율(예: 위 8% 안쪽 0.05, 아래 20% 안쪽 0.85)은 거부
+        for bad_ratio in (0.05, 0.85):
+            with self.assertRaises(ValueError):
+                make_timelapse.compute_subtitle_block_bounds(w, h, subtitle_pos_ratio=bad_ratio)
 
     def test_compute_segment_windows_7x8s(self):
         windows = make_timelapse.compute_segment_windows(
@@ -533,6 +694,12 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertIn("clip_overrides:", wf)
         self.assertIn("dry_run:", wf)
         self.assertIn("--verify-showit-channel", wf)
+        self.assertIn("capture_0s.png", wf)
+        self.assertIn("capture_10s.png", wf)
+        self.assertIn("capture_24s.png", wf)
+        self.assertIn("capture_40s.png", wf)
+        self.assertIn("capture_end.png", wf)
+        self.assertIn("beat_metrics.md", wf)
         # secrets는 SHOWIT_YT_REFRESH_TOKEN, YT_CLIENT_ID, YT_CLIENT_SECRET 3개만 허용
         referenced_secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", wf))
         self.assertEqual(
@@ -554,6 +721,536 @@ class TimelapseUnitTest(unittest.TestCase):
         # 유료 TTS API 금지 가드
         self.assertNotIn("elevenlabs", src.lower())
         self.assertNotIn("openai.audio", src.lower())
+
+    def test_beats_gap_never_exceeds_0_4_sec(self):
+        # 짧은 비트, 보통 비트, 빡빡한 비트, 1.15배 이내 가속 비트 모두 클립 내 비트 간 공백 <= 0.4초
+        scenarios = [
+            ("short", [0.8, 0.9, 0.7], 0.0, 7.85),
+            ("medium", [2.1, 2.3, 2.2], 7.35, 15.20),
+            ("tight", [2.5, 2.5, 2.45], 15.20, 23.05),
+            ("speedup_needed", [2.7, 2.8, 2.7], 23.05, 30.90),
+        ]
+        for label, durs, ws, we in scenarios:
+            with self.subTest(scenario=label):
+                plan = make_timelapse.schedule_clip_beats(durs, ws, we, max_speed=1.15, max_gap_sec=0.40)
+                self.assertFalse(plan["overflow"])
+                self.assertLessEqual(plan["gap_sec"], 0.40)
+                self.assertGreaterEqual(plan["gap_sec"], 0.0)
+                self.assertLessEqual(plan["speed_factor"], 1.15)
+                placements = plan["placements"]
+                self.assertEqual(len(placements), len(durs))
+                self.assertGreaterEqual(placements[0][0], ws)
+                self.assertLessEqual(placements[-1][1], we + 0.005)
+                for i in range(1, len(placements)):
+                    gap = round(placements[i][0] - placements[i - 1][1], 3)
+                    self.assertGreaterEqual(gap, 0.0)
+                    self.assertLessEqual(gap, 0.40)
+
+        # beat_gap_max_sec 0.4초 초과 설정은 오류
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "job.json"), "w", encoding="utf-8") as f:
+                json.dump({"title": "Bad Gap", "beat_gap_max_sec": 0.55}, f)
+            with self.assertRaises(ValueError):
+                make_timelapse.load_job(td)
+
+    def test_beats_1_15x_cap_and_overflow_fails_without_truncation(self):
+        # 1) 1.15배 이내에서 해결 가능한 경우: 속도만 올리고(<=1.15) 통과
+        plan_fit = make_timelapse.schedule_clip_beats([2.8, 2.8, 2.7], 7.35, 15.20, max_speed=1.15)
+        self.assertGreater(plan_fit["speed_factor"], 1.0)
+        self.assertLessEqual(plan_fit["speed_factor"], 1.15)
+        self.assertFalse(plan_fit["clamped_at_max_speed"])
+        self.assertFalse(plan_fit["overflow"])
+        self.assertLessEqual(plan_fit["placements"][-1][1], 15.20 + 0.005)
+
+        # 2) 1.15배로도 8초를 넘치는 경우: 1.15배 상한 유지 + 자르지 않고 overflow=True(실패)
+        plan_ov = make_timelapse.schedule_clip_beats([3.4, 3.4, 3.4], 7.35, 15.20, max_speed=1.15)
+        self.assertEqual(plan_ov["speed_factor"], 1.15)
+        self.assertGreater(plan_ov["needed_speed"], 1.15)
+        self.assertTrue(plan_ov["clamped_at_max_speed"])
+        self.assertTrue(plan_ov["overflow"])
+        self.assertGreater(plan_ov["overflow_sec"], 0.5)
+        # 자르지 않았으므로 마지막 비트 종료 시각이 클립 끝(15.20)을 그대로 넘김
+        self.assertGreater(plan_ov["placements"][-1][1], 15.20)
+
+        # 3) prepare_beat_tracks: fail_on_overflow=True 시 BeatOverflowError 발생, 음성은 절대 자르지 않음
+        beats = [
+            {"clip": 0, "text": "Beat one of clip zero.", "callout": None},
+            {"clip": 0, "text": "Beat two of clip zero.", "callout": None},
+            {"clip": 0, "text": "Beat three of clip zero.", "callout": None},
+        ]
+        windows = [(0.0, 7.35)] + [(7.35 + i * 7.85, 7.35 + (i + 1) * 7.85) for i in range(6)]
+        raw_durs = [3.2, 3.2, 3.2]  # 9.6s / 1.15 = 8.35s > 7.35s
+
+        def fake_tts(text, out_prefix, voice):
+            path = f"{out_prefix}.wav"
+            with open(path, "wb") as f:
+                f.write(b"RIFF")
+            return {"path": path, "engine": "mock-tts", "voice": voice}
+
+        dur_iter = iter(raw_durs)
+
+        def fake_norm(src, dst):
+            with open(dst, "wb") as f:
+                f.write(b"RIFF")
+            return dst
+
+        def fake_fit(src, dst, speed=1.0):
+            with open(dst, "wb") as f:
+                f.write(b"RIFF")
+            # 자르지 않고 원 길이 / speed 그대로 반환
+            return {"path": dst, "speed_factor": round(speed, 4), "duration_sec": round(3.2 / speed, 3)}
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(make_timelapse, "normalize_and_trim_speech", side_effect=fake_norm), \
+                 mock.patch.object(make_timelapse, "probe_audio_duration", side_effect=lambda _: next(dur_iter)), \
+                 mock.patch.object(make_timelapse, "fit_beat_audio_no_truncate", side_effect=fake_fit):
+                with self.assertRaises(make_timelapse.BeatOverflowError) as ctx:
+                    make_timelapse.prepare_beat_tracks(
+                        beats,
+                        windows,
+                        work_dir=td,
+                        max_speed=1.15,
+                        tts_fn=fake_tts,
+                        fail_on_overflow=True,
+                    )
+        err = ctx.exception
+        self.assertEqual(len(err.overflow_beats), 3)
+        self.assertEqual(err.metrics["fit_status"], "failed")
+        for tr in err.tracks:
+            self.assertEqual(tr["speed_factor"], 1.15)
+            self.assertFalse(tr["truncated"])
+            self.assertTrue(tr["overflow"])
+            self.assertAlmostEqual(tr["duration_sec"], round(3.2 / 1.15, 3), delta=0.01)
+
+    def test_legacy_7_line_narration_backward_compatibility(self):
+        # 기존 narration 7줄만 있는 JSON은 beats 없이도 기존대로 동작해야 함
+        with tempfile.TemporaryDirectory() as td:
+            job_path = os.path.join(td, "job.json")
+            with open(job_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "id": "legacy7",
+                        "title": "Legacy 7-Line Timelapse",
+                        "description": "Legacy test.",
+                        "hashtags": ["#timelapse", "#Shorts"],
+                        "narration": [f"Legacy sentence number {i + 1}." for i in range(7)],
+                    },
+                    f,
+                )
+            loaded = make_timelapse.load_job(td)
+            self.assertEqual(loaded["beats"], [])
+            self.assertEqual(len(loaded["narration"]), 7)
+            self.assertEqual(loaded["subtitle_pos_ratio"], 0.18)
+            self.assertEqual(loaded["punch_scale"], 1.12)
+
+        # 레거시 트랙(punch_scale/callout 없음)은 펀치컷·drawtext 없이 기존 필터 구조 유지
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        legacy_tracks = [
+            {"index": i, "start_sec": i * 7.5 + 0.15, "end_sec": i * 7.5 + 4.0, "audio_path": f"n{i}.wav"}
+            for i in range(7)
+        ]
+        plan = make_timelapse.build_filter_complex(
+            infos,
+            narration_tracks=legacy_tracks,
+            ass_path="/tmp/legacy.ass",
+            punch_scale=1.0,
+        )
+        self.assertFalse(plan["has_punch_cuts"])
+        self.assertEqual(plan["callout_count"], 0)
+        self.assertNotIn("drawtext", plan["filter_complex"])
+        self.assertNotIn("drawbox", plan["filter_complex"])
+        self.assertNotIn("overlay=", plan["filter_complex"])
+        self.assertIn("subtitles=filename=", plan["filter_complex"])
+
+        # narration과 beats가 함께 있어도 정상 로드
+        with tempfile.TemporaryDirectory() as td:
+            job_path = os.path.join(td, "both.json")
+            with open(job_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "title": "Both Mode",
+                        "narration": [f"Legacy {i}" for i in range(7)],
+                        "beats": [
+                            {"clip": 0, "text": "Beat A.", "callout": None},
+                            {"clip": 1, "text": "Beat B.", "callout": {"text": "ICE WALL", "kind": "label"}},
+                        ],
+                    },
+                    f,
+                )
+            loaded = make_timelapse.load_job(td, job_path=job_path)
+            self.assertEqual(len(loaded["narration"]), 7)
+            self.assertEqual(len(loaded["beats"]), 2)
+            self.assertEqual(loaded["beats"][1]["callout"]["display_text"], "ICE WALL")
+
+    def test_subtitle_pos_ratio_18_percent_and_beat_no_overlap(self):
+        tracks = [
+            {
+                "index": 0,
+                "beat_index": 0,
+                "clip": 0,
+                "text": "First short beat.",
+                "window_start_sec": 0.0,
+                "window_end_sec": 7.35,
+                "start_sec": 0.05,
+                "end_sec": 2.10,
+            },
+            {
+                "index": 1,
+                "beat_index": 1,
+                "clip": 0,
+                "text": "Second short beat right after.",
+                "window_start_sec": 0.0,
+                "window_end_sec": 7.35,
+                "start_sec": 2.35,
+                "end_sec": 4.50,
+            },
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = os.path.join(td, "beats.ass")
+            make_timelapse.write_timelapse_ass(
+                ass_path,
+                tracks,
+                width=1080,
+                height=1920,
+                max_chars=32,
+                subtitle_pos_ratio=0.18,
+            )
+            with open(ass_path, encoding="utf-8") as f:
+                content = f.read()
+        # 1920 * 0.18 = 346 (블록 가운데 기준, 오른쪽 12% 회피 MarginR=140)
+        self.assertIn("{\\an5\\pos(497,346)}", content)
+        self.assertIn(",5,54,140,", content)
+        dlines = [ln for ln in content.splitlines() if ln.startswith("Dialogue:")]
+        self.assertEqual(len(dlines), 2)
+        # 첫 자막 종료가 두 번째 자막 시작(0:00:02.35)과 겹치지 않음
+        self.assertIn("0:00:00.05,0:00:02.35,", dlines[0])
+        self.assertIn("0:00:02.35,", dlines[1])
+
+    def test_punch_cut_filters_alternate_bottom_center_no_zoompan(self):
+        tracks = [
+            {"beat_index": 0, "start_sec": 0.05, "end_sec": 2.0, "punch_scale": 1.0, "audio_path": "b0.wav"},
+            {"beat_index": 1, "start_sec": 2.25, "end_sec": 4.4, "punch_scale": 1.12, "audio_path": "b1.wav"},
+            {"beat_index": 2, "start_sec": 4.65, "end_sec": 6.8, "punch_scale": 1.0, "audio_path": "b2.wav"},
+            {"beat_index": 3, "start_sec": 7.40, "end_sec": 9.5, "punch_scale": 1.12, "audio_path": "b3.wav"},
+        ]
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        plan = make_timelapse.build_filter_complex(
+            infos,
+            narration_tracks=tracks,
+            ass_path="/tmp/b.ass",
+            punch_scale=1.12,
+        )
+        fc = plan["filter_complex"]
+        self.assertTrue(plan["has_punch_cuts"])
+        # 가운데 아래쪽 기준(bottom-center) 1.12x 크롭 + 하드컷 overlay, 줌 애니메이션 없음
+        self.assertIn("scale=1210:2150:flags=lanczos,crop=1080:1920:(iw-1080)/2:ih-1920[vzoom]", fc)
+        self.assertIn("overlay=0:0:shortest=1:enable='gte(t,2.250)*lt(t,4.650)+gte(t,7.400)*lt(t,54.600)'", fc)
+        self.assertNotIn("zoompan", fc)
+
+    def test_callout_filters_label_and_arrow_with_json_position(self):
+        raw_beats = [
+            {
+                "clip": 0,
+                "text": "Beat with label.",
+                "callout": {
+                    "text": "ice pocket",
+                    "kind": "label",
+                    "x_ratio": 0.42,
+                    "y_ratio": 0.28,
+                    "target_y_ratio": 0.62,
+                    "duration_sec": 1.8,
+                },
+            },
+            {
+                "clip": 1,
+                "text": "Beat with arrow.",
+                "callout": {
+                    "text": "WIND →",
+                    "kind": "arrow",
+                    "x_ratio": 0.36,
+                    "y_ratio": 0.30,
+                    "target_y_ratio": 0.66,
+                    "duration_sec": 1.9,
+                    "direction": "right",
+                },
+            },
+        ]
+        norm = make_timelapse.normalize_beats(raw_beats)
+        self.assertEqual(norm[0]["callout"]["display_text"], "ICE POCKET")
+        self.assertEqual(norm[1]["callout"]["display_text"], "WIND →")
+        tracks = [
+            {"beat_index": 0, "start_sec": 0.05, "end_sec": 2.4, "callout": norm[0]["callout"]},
+            {"beat_index": 1, "start_sec": 7.40, "end_sec": 9.8, "callout": norm[1]["callout"]},
+        ]
+        filters = make_timelapse.build_callout_filters(tracks, expected_dur=54.6, fontfile="")
+        joined = ",".join(filters)
+        self.assertIn("text='ICE POCKET'", joined)
+        self.assertIn("text='WIND →'", joined)
+        self.assertIn("fontcolor=white", joined)
+        self.assertIn("between(t,0.050,1.850)", joined)
+        self.assertIn("between(t,7.400,9.300)", joined)
+        # y_ratio=0.28 → 538, y_ratio=0.30 → 576 (위쪽 하늘 자리 25~32%)
+        self.assertIn(":y=538:", joined)
+        self.assertIn(":y=576:", joined)
+        # 아래 가리키는 대상까지 얇은 세로 지시선(drawbox w=3, h>400) 생성 확인
+        stem_heights = [int(m.group(1)) for m in re.finditer(r"drawbox=x=\d+:y=\d+:w=3:h=(\d+):", joined)]
+        self.assertTrue(any(h >= 400 for h in stem_heights), f"expected downward leader line, got {stem_heights}")
+
+    def test_compute_beat_metrics_and_markdown_table(self):
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.05, "end_sec": 2.25, "raw_duration_sec": 2.2, "duration_sec": 2.2, "speed_factor": 1.0, "punch_scale": 1.0, "callout": None, "overflow": False, "text": "One."},
+            {"beat_index": 1, "clip": 0, "start_sec": 2.55, "end_sec": 4.85, "raw_duration_sec": 2.3, "duration_sec": 2.3, "speed_factor": 1.0, "punch_scale": 1.12, "callout": {"display_text": "TEST", "kind": "label"}, "overflow": False, "text": "Two."},
+        ]
+        metrics = make_timelapse.compute_beat_metrics(tracks, total_duration_sec=5.0)
+        self.assertEqual(metrics["beat_count"], 2)
+        self.assertAlmostEqual(metrics["total_speech_sec"], 4.5, places=2)
+        self.assertAlmostEqual(metrics["total_silence_sec"], 0.5, places=2)
+        self.assertAlmostEqual(metrics["max_intra_clip_gap_sec"], 0.3, places=2)
+        self.assertEqual(metrics["intra_gaps_over_0_4s"], 0)
+        self.assertEqual(metrics["fit_status"], "pass")
+        md = make_timelapse.format_beat_metrics_markdown(metrics)
+        self.assertIn("Beat Audio & Gap Metrics", md)
+        self.assertIn("TEST (label)", md)
+
+    def test_three_tier_zoom_framing_no_consecutive_same_and_1_30_cap(self):
+        # 3단계(1.00/1.18/1.30) + 기준점(50/58/66%) 자동 배치 및 연속 동일 배율 금지 검증
+        raw_beats = [
+            {"clip": i // 3, "text": f"Beat {i}."} for i in range(9)
+        ]
+        norm = make_timelapse.normalize_beats(raw_beats)
+        framed = make_timelapse.assign_beat_framing(
+            norm,
+            zoom_tiers=[1.0, 1.18, 1.3],
+            anchor_y_tiers=[0.5, 0.58, 0.66],
+        )
+        self.assertEqual(len(framed), 9)
+        for idx in range(1, len(framed)):
+            self.assertNotEqual(framed[idx]["scale"], framed[idx - 1]["scale"])
+            self.assertLessEqual(framed[idx]["scale"], 1.30)
+            self.assertIn(framed[idx]["anchor_y"], (0.5, 0.58, 0.66))
+
+        # 연속 동일 배율 명시 시 ValueError
+        dup_beats = make_timelapse.normalize_beats(
+            [
+                {"clip": 0, "text": "One.", "scale": 1.18, "anchor_y": 0.58},
+                {"clip": 0, "text": "Two.", "scale": 1.18, "anchor_y": 0.66},
+            ]
+        )
+        with self.assertRaises(ValueError):
+            make_timelapse.assign_beat_framing(dup_beats, zoom_tiers=[1.0, 1.18, 1.3])
+
+        # 720p 화질 상한 1.30 초과(예: 1.36) 거부
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_beats([{"clip": 0, "text": "Too zoomed.", "scale": 1.36}])
+
+    def test_v2_zoom_tiers_and_event_motion_filters_without_zoompan(self):
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.05, "end_sec": 2.0, "punch_scale": 1.0, "anchor_y": 0.50, "motion": None, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 0, "start_sec": 2.30, "end_sec": 4.2, "punch_scale": 1.18, "anchor_y": 0.58, "motion": None, "audio_path": "b1.wav"},
+            {"beat_index": 2, "clip": 0, "start_sec": 4.50, "end_sec": 6.5, "punch_scale": 1.30, "anchor_y": 0.66, "motion": None, "audio_path": "b2.wav"},
+            {"beat_index": 3, "clip": 1, "start_sec": 7.40, "end_sec": 9.0, "punch_scale": 1.18, "anchor_y": 0.58, "motion": {"type": "push_in", "rate_per_sec": 0.06}, "audio_path": "b3.wav"},
+            {"beat_index": 4, "clip": 1, "start_sec": 9.40, "end_sec": 11.2, "punch_scale": 1.18, "anchor_y": 0.50, "motion": {"type": "pull_out", "rate_per_sec": 0.03}, "audio_path": "b4.wav"},
+        ]
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        plan = make_timelapse.build_filter_complex(
+            infos,
+            narration_tracks=tracks,
+            ass_path="/tmp/b.ass",
+            punch_scale=1.18,
+        )
+        fc = plan["filter_complex"]
+        self.assertTrue(plan["has_punch_cuts"])
+        self.assertNotIn("zoompan", fc)
+        # 단일 패스 3단계(1.18x +0.18, 1.30x +0.30) + 기준점(0.58, 0.66) 확인
+        self.assertIn("0.1800*gte(t,2.300)*lt(t,4.500)", fc)
+        self.assertIn("0.3000*gte(t,4.500)*lt(t,7.400)", fc)
+        self.assertIn("0.5800*gte(t,2.300)*lt(t,4.500)", fc)
+        self.assertIn("0.6600*gte(t,4.500)*lt(t,7.400)", fc)
+        # 사건 비트 2개 느린 당기기(+0.06*(t-s)) / 느린 물러나기(-0.03*(t-s)) 확인
+        self.assertIn("0.1800+0.0600*(t-7.400)", fc)
+        self.assertIn("0.1800-0.0300*(t-9.400)", fc)
+
+    def test_subtitle_splits_only_over_2s_at_natural_break(self):
+        # 2초 이하 문장은 나누지 않음
+        self.assertEqual(
+            make_timelapse.split_subtitle_at_natural_break("Why would anyone build here?", 1.1, max_chunk_sec=2.0),
+            ["Why would anyone build here?"],
+        )
+        # 2초 넘는 문장은 자연스러운 끊는 곳에서 2개로 분할
+        p0 = make_timelapse.split_subtitle_at_natural_break(
+            "This research station is built inside a cliff of ice.", 2.75, max_chunk_sec=2.0
+        )
+        self.assertEqual(p0, ["This research station is built", "inside a cliff of ice."])
+        p10 = make_timelapse.split_subtitle_at_natural_break(
+            "Wind sweeps snow underneath instead of piling it up.", 2.44, max_chunk_sec=2.0
+        )
+        self.assertEqual(p10, ["Wind sweeps snow underneath", "instead of piling it up."])
+        p17 = make_timelapse.split_subtitle_at_natural_break(
+            "The antenna rises. Warm air starts to flow.", 2.81, max_chunk_sec=2.0
+        )
+        self.assertEqual(p17, ["The antenna rises.", "Warm air starts to flow."])
+
+        # ASS 생성 시 2초 넘는 비트만 2개 이벤트로 나뉘고 모든 이벤트가 2.0초 이하
+        tracks = [
+            {"beat_index": 0, "clip": 0, "text": "Why would anyone build here?", "window_start_sec": 0.0, "window_end_sec": 7.35, "start_sec": 0.05, "end_sec": 1.15},
+            {"beat_index": 1, "clip": 0, "text": "The antenna rises. Warm air starts to flow.", "window_start_sec": 0.0, "window_end_sec": 7.35, "start_sec": 1.50, "end_sec": 4.30},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = os.path.join(td, "split.ass")
+            make_timelapse.write_timelapse_ass(
+                ass_path, tracks, subtitle_pos_ratio=0.15, max_subtitle_chunk_sec=2.0
+            )
+            with open(ass_path, encoding="utf-8") as f:
+                dlines = [ln for ln in f.read().splitlines() if ln.startswith("Dialogue:")]
+        # 비트 0(1.45s)은 1개, 비트 1(2.92s)은 2개 → 총 3개 이벤트
+        self.assertEqual(len(dlines), 3)
+
+        def _parse_ass_sec(ts):
+            h, m, s = ts.split(":")
+            return int(h) * 3600 + int(m) * 60 + float(s)
+
+        for dl in dlines:
+            parts = dl.split(",")
+            dur = _parse_ass_sec(parts[2]) - _parse_ass_sec(parts[1])
+            self.assertLessEqual(dur, 2.02)
+
+    def test_render_cross_section_diagram_and_overlay_timing(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_png = os.path.join(td, "diagram.png")
+            make_timelapse.render_cross_section_diagram(out_png, width=1080, height=1920, bg_alpha=212)
+            self.assertTrue(os.path.isfile(out_png))
+            self.assertGreater(os.path.getsize(out_png), 10000)
+            from PIL import Image
+
+            with Image.open(out_png) as im:
+                self.assertEqual(im.size, (1080, 1920))
+                self.assertEqual(im.mode, "RGBA")
+                # 상단 반투명 어두운 바탕 알파(212) 확인
+                self.assertEqual(im.getpixel((50, 50))[3], 212)
+
+        tracks = [
+            {"beat_index": 8, "start_sec": 19.0, "end_sec": 21.0},
+            {"beat_index": 9, "start_sec": 21.5, "end_sec": 22.6},
+            {"beat_index": 10, "start_sec": 23.0, "end_sec": 25.4},
+            {"beat_index": 11, "start_sec": 25.8, "end_sec": 27.5},
+        ]
+        resolved = make_timelapse.resolve_overlay_timings(
+            [{"id": "air_gap", "type": "cross_section", "start_beat": 9, "end_beat": 10, "duration_sec": 3.0}],
+            tracks,
+            expected_dur=50.0,
+        )
+        self.assertEqual(len(resolved), 1)
+        self.assertAlmostEqual(resolved[0]["start_sec"], 21.5, places=2)
+        self.assertAlmostEqual(resolved[0]["end_sec"], 24.5, places=2)
+        self.assertAlmostEqual(resolved[0]["duration_sec"], 3.0, places=2)
+
+    def test_alt_source_beat_splicing_filter_and_validation(self):
+        norm = make_timelapse.normalize_beats(
+            [
+                {"clip": 0, "text": "Base clip.", "scale": 1.0, "anchor_y": 0.5},
+                {"clip": 0, "text": "Alt low view.", "scale": 1.18, "anchor_y": 0.58, "source": "alt_low", "source_start": 1.2},
+            ]
+        )
+        self.assertEqual(norm[1]["source"], "alt_low")
+        self.assertEqual(norm[1]["source_start"], 1.2)
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_beats([{"clip": 0, "text": "Bad.", "source": "../evil"}])
+
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.05, "end_sec": 2.0, "punch_scale": 1.0, "anchor_y": 0.5, "source": None, "source_start": None, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 0, "start_sec": 2.35, "end_sec": 4.4, "punch_scale": 1.18, "anchor_y": 0.58, "source": "alt_low", "source_start": 1.2, "audio_path": "b1.wav"},
+        ]
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        plan = make_timelapse.build_filter_complex(
+            infos,
+            narration_tracks=tracks,
+            extra_sources=[{"name": "alt_low", "path": "/tmp/alt_low.mp4"}],
+            punch_scale=1.18,
+        )
+        self.assertTrue(plan["has_alt_sources"])
+        # 7 base clips (0..6) + 2 narration WAVs (7..8) → alt_low is input 9
+        self.assertIn("[9:v]", plan["filter_complex"])
+        self.assertIn("trim=start=1.200", plan["filter_complex"])
+
+    def test_v3_tts_rate_and_tightened_boundary_tail_speeds(self):
+        # tts_rate 검증 및 edge-tts --rate=-8% 전달 확인
+        self.assertEqual(make_timelapse.normalize_tts_rate("-8%"), "-8%")
+        self.assertEqual(make_timelapse.normalize_tts_rate(0.92), "-8%")
+        self.assertAlmostEqual(make_timelapse.tts_rate_to_multiplier("-8%"), 0.92, places=3)
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_tts_rate("-50%")
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_tts_rate("fast")
+
+        captured_cmds = []
+
+        def fake_run(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            out_idx = cmd.index("--write-media") + 1
+            with open(cmd[out_idx], "wb") as f:
+                f.write(b"0" * 1024)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as td:
+            out_mp3 = os.path.join(td, "test.mp3")
+            with mock.patch.object(make_timelapse.shutil, "which", return_value="/usr/bin/edge-tts"), \
+                 mock.patch.object(make_timelapse.subprocess, "run", side_effect=fake_run):
+                res = make_timelapse._synthesize_edge_tts("Hello world.", out_mp3, "en-US-AndrewNeural", rate="-8%")
+            self.assertEqual(res["rate"], "-8%")
+            self.assertIn("--rate=-8%", captured_cmds[0])
+
+        # 클립 경계 <=0.20s, 끝 꼬리 <=0.40s 설정값에 따라 클립 배속이 계산되는지 확인
+        raw_durs = [8.0] * 7
+        base_wins = make_timelapse.compute_segment_windows(
+            raw_durs, crossfade_sec=0.15, loop_mode="crossfade", loop_fade_sec=0.5
+        )
+        raw_items_by_clip = {
+            i: [{"raw_dur": 1.8}, {"raw_dur": 1.9}, {"raw_dur": 1.8}]
+            for i in range(7)
+        }
+        speeds = make_timelapse.compute_tightened_clip_speeds(
+            raw_durs,
+            raw_items_by_clip=raw_items_by_clip,
+            base_windows=base_wins,
+            max_gap_sec=0.15,
+            boundary_gap_max_sec=0.20,
+            tail_silence_max_sec=0.40,
+        )
+        self.assertEqual(len(speeds), 7)
+        for s in speeds:
+            self.assertGreater(s, 1.0)
+            self.assertLessEqual(s, make_timelapse.MAX_CLIP_TIMELAPSE_SPEED)
+        tight_wins = make_timelapse.compute_segment_windows(
+            [d / s for d, s in zip(raw_durs, speeds)],
+            crossfade_sec=0.15,
+            loop_mode="crossfade",
+            loop_fade_sec=0.5,
+        )
+        # 각 클립의 끝 꼬리 + 다음 클립 시작 패딩(0.05) <= 0.20s, 마지막 클립 끝 꼬리 <= 0.40s
+        for i in range(7):
+            win_len = tight_wins[i][1] - tight_wins[i][0]
+            used = 0.05 + 5.5 + 2 * 0.15
+            tail = win_len - used
+            if i < 6:
+                self.assertLessEqual(tail + 0.05, 0.205)
+            else:
+                self.assertLessEqual(tail, 0.40)
+
+    def test_v3_unified_callout_box_style_and_diagram_4_labels(self):
+        # 도해 라벨 4개 + 글자 >=32px 상수 확인
+        self.assertEqual(make_timelapse.DIAGRAM_LABELS, ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF"))
+        self.assertGreaterEqual(make_timelapse.DIAGRAM_LABEL_FONT_SIZE, 32)
+        # 영상 라벨 4개가 동일한 박스 색·테두리 스타일을 공유하는지 확인
+        tracks = [
+            {"beat_index": 0, "start_sec": 0.05, "end_sec": 2.5, "callout": {"display_text": "ICE CLIFF", "kind": "label", "x_ratio": 0.54, "y_ratio": 0.25, "target_y_ratio": 0.38, "duration_sec": 2.0}},
+            {"beat_index": 8, "start_sec": 18.0, "end_sec": 20.0, "callout": {"display_text": "LEGS", "kind": "label", "x_ratio": 0.33, "y_ratio": 0.25, "target_y_ratio": 0.75, "duration_sec": 1.8}},
+            {"beat_index": 9, "start_sec": 20.2, "end_sec": 21.4, "callout": {"display_text": "GAP", "kind": "label", "x_ratio": 0.68, "y_ratio": 0.25, "target_y_ratio": 0.76, "duration_sec": 1.5}},
+            {"beat_index": 11, "start_sec": 24.4, "end_sec": 26.2, "callout": {"display_text": "MODULE", "kind": "label", "x_ratio": 0.68, "y_ratio": 0.25, "target_y_ratio": 0.64, "duration_sec": 1.8}},
+        ]
+        filters = make_timelapse.build_callout_filters(tracks, expected_dur=46.0, fontfile="")
+        joined = ",".join(filters)
+        self.assertEqual(joined.count(f"color={make_timelapse.LABEL_BOX_FILL_FFMPEG}:t=fill"), 4)
+        self.assertEqual(joined.count(f"color={make_timelapse.LABEL_BOX_BORDER_FFMPEG}:t=2"), 4)
 
 
 @unittest.skipUnless(_has_ffmpeg(), "ffmpeg가 설치되어 있지 않아 더미 클립 합치기 시험을 건너뜀")
@@ -753,6 +1450,202 @@ class TimelapseFFmpegIntegrationTest(unittest.TestCase):
             drop_after = db_after - db_during
             self.assertAlmostEqual(drop_before, 12.0, delta=0.8)
             self.assertAlmostEqual(drop_after, 12.0, delta=0.8)
+
+    def test_merge_7_clips_with_beats_punch_callouts_and_overflow_guard(self):
+        # 7개 4.0초 더미 클립 + 14비트(클립당 2비트) + callout 2개(label/arrow) + 1.15배 초과 실패 검증
+        beats = []
+        speech_durs = []
+        for c in range(7):
+            co = None
+            if c == 1:
+                co = {"text": "ice pocket", "kind": "label", "x_ratio": 0.44, "y_ratio": 0.28, "target_y_ratio": 0.60, "duration_sec": 1.5}
+            elif c == 3:
+                co = {"text": "wind →", "kind": "arrow", "x_ratio": 0.36, "y_ratio": 0.28, "target_y_ratio": 0.66, "duration_sec": 1.5, "direction": "right"}
+            beats.append({"clip": c, "text": f"Clip {c} beat one.", "callout": co})
+            beats.append({"clip": c, "text": f"Clip {c} beat two.", "callout": None})
+            # 클립 2는 약간 넘겨 1.0 < speed <= 1.15 가속 검증, 나머지는 1.0배
+            if c == 2:
+                speech_durs.extend([1.95, 1.95])
+            else:
+                speech_durs.extend([1.3, 1.3])
+
+        call_idx = {"i": 0}
+
+        def fake_tts(text, out_prefix, voice):
+            idx = call_idx["i"]
+            call_idx["i"] += 1
+            wav_path = f"{out_prefix}.wav"
+            _make_dummy_speech_wav(wav_path, duration=speech_durs[idx], freq=500 + (idx % 7) * 40)
+            return {"path": wav_path, "engine": "mock-tts", "voice": voice}
+
+        with tempfile.TemporaryDirectory() as td:
+            for i in range(7):
+                _make_dummy_clip(
+                    os.path.join(td, f"clip_{i}.mp4"),
+                    duration=4.0,
+                    width=720,
+                    height=1280,
+                    color="0x112233",
+                    freq=220,
+                )
+            with open(os.path.join(td, "job.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "id": "beats_test",
+                        "title": "Beats v2 Integration Test",
+                        "description": "Beat-level narration, punch-cut, callout test.",
+                        "hashtags": ["#timelapse", "#Shorts"],
+                        "beats": beats,
+                        "subtitle_pos_ratio": 0.18,
+                        "punch_scale": 1.12,
+                        "beat_gap_max_sec": 0.40,
+                        "loop": True,
+                        "crossfade_sec": 0.15,
+                        "loop_fade_sec": 0.5,
+                    },
+                    f,
+                )
+
+            out_path = os.path.join(td, "out_beats.mp4")
+            res = make_timelapse.process_folder(td, output_path=out_path, dry_run=True, tts_fn=fake_tts)
+            r = res["render"]
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(r["width"], 1080)
+            self.assertEqual(r["height"], 1920)
+            self.assertEqual(r["narration_mode"], "beats")
+            self.assertTrue(r["has_punch_cuts"])
+            self.assertEqual(r["callout_count"], 2)
+            self.assertEqual(r["subtitle_pos_ratio"], 0.18)
+            bm = r["beat_metrics"]
+            self.assertEqual(bm["beat_count"], 14)
+            self.assertEqual(bm["fit_status"], "pass")
+            self.assertLessEqual(bm["max_intra_clip_gap_sec"], 0.40)
+            self.assertEqual(bm["intra_gaps_over_0_4s"], 0)
+            # 클립 2의 비트들(4, 5)은 1.0 초과 1.15 이하로 가속
+            self.assertGreater(r["narration_segments"][4]["speed_factor"], 1.0)
+            self.assertLessEqual(r["narration_segments"][4]["speed_factor"], 1.15)
+            # 배율 1.0 ↔ 1.12 번갈아 적용 확인
+            self.assertEqual(r["narration_segments"][0]["punch_scale"], 1.0)
+            self.assertEqual(r["narration_segments"][1]["punch_scale"], 1.12)
+            self.assertEqual(r["narration_segments"][2]["punch_scale"], 1.0)
+
+            # 1.15배로도 넘치는 비트 → 자르지 않고 BeatOverflowError 실패
+            overflow_idx = {"i": 0}
+
+            def overflow_tts(text, out_prefix, voice):
+                overflow_idx["i"] += 1
+                wav_path = f"{out_prefix}.wav"
+                _make_dummy_speech_wav(wav_path, duration=3.0, freq=600)
+                return {"path": wav_path, "engine": "mock-tts", "voice": voice}
+
+            with self.assertRaises(make_timelapse.BeatOverflowError):
+                make_timelapse.process_folder(
+                    td,
+                    output_path=os.path.join(td, "should_fail.mp4"),
+                    dry_run=True,
+                    tts_fn=overflow_tts,
+                )
+
+    def test_merge_7_clips_v2_3tier_motion_diagram_alt_source_and_boundary_tightening(self):
+        # 7개 5.0초 더미 클립 + alt_low.mp4 대체 클립 + 3단계 확대 + 사건 비트 움직임 + 단면 도해 + >2s 자막 분할 + 클립 경계 <=0.6s
+        beats = []
+        speech_durs = []
+        scales = [1.0, 1.18, 1.3]
+        anchors = [0.5, 0.58, 0.66]
+        for c in range(7):
+            for j in range(2):
+                bi = c * 2 + j
+                entry = {
+                    "clip": c,
+                    "text": (
+                        "Wind sweeps snow underneath instead of piling it up."
+                        if bi == 6
+                        else f"Clip {c} beat {j + 1} short line."
+                    ),
+                    "scale": scales[bi % 3],
+                    "anchor_y": anchors[bi % 3],
+                    "callout": None,
+                }
+                if bi == 0:
+                    entry["callout"] = {"text": "ICE CLIFF", "kind": "label", "x_ratio": 0.54, "y_ratio": 0.25, "target_y_ratio": 0.40, "duration_sec": 1.6}
+                elif bi == 5:
+                    entry["source"] = "alt_low"
+                    entry["source_start"] = 0.4
+                elif bi == 6:
+                    entry["motion"] = {"type": "push_in", "rate_per_sec": 0.06}
+                    entry["callout"] = {"text": "GAP", "kind": "label", "x_ratio": 0.44, "y_ratio": 0.25, "target_y_ratio": 0.58, "duration_sec": 1.8}
+                elif bi == 13:
+                    entry["motion"] = {"type": "pull_out", "rate_per_sec": 0.03}
+                beats.append(entry)
+                speech_durs.append(2.25 if bi == 6 else 1.45)
+
+        call_idx = {"i": 0}
+
+        def fake_tts(text, out_prefix, voice):
+            idx = call_idx["i"]
+            call_idx["i"] += 1
+            wav_path = f"{out_prefix}.wav"
+            _make_dummy_speech_wav(wav_path, duration=speech_durs[idx], freq=520 + (idx % 5) * 35)
+            return {"path": wav_path, "engine": "mock-tts", "voice": voice}
+
+        with tempfile.TemporaryDirectory() as td:
+            for i in range(7):
+                _make_dummy_clip(
+                    os.path.join(td, f"clip_{i}.mp4"),
+                    duration=5.0,
+                    width=720,
+                    height=1280,
+                    color="0x112233",
+                    freq=220,
+                )
+            _make_dummy_clip(
+                os.path.join(td, "alt_low.mp4"),
+                duration=4.0,
+                width=720,
+                height=1280,
+                color="0x224466",
+                freq=330,
+            )
+            with open(os.path.join(td, "job.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "id": "v2_full",
+                        "title": "V2 Full Features Integration Test",
+                        "description": "3-tier zoom, motion, cross-section diagram, alt source, boundary tightening.",
+                        "hashtags": ["#timelapse", "#Shorts"],
+                        "zoom_tiers": [1.0, 1.18, 1.3],
+                        "anchor_y_tiers": [0.5, 0.58, 0.66],
+                        "overlays": [
+                            {"id": "gap_diag", "type": "cross_section", "start_beat": 6, "end_beat": 7, "duration_sec": 2.8}
+                        ],
+                        "beats": beats,
+                        "subtitle_pos_ratio": 0.15,
+                        "subtitle_max_chunk_sec": 2.0,
+                        "beat_gap_max_sec": 0.40,
+                        "clip_boundary_gap_max_sec": 0.60,
+                        "loop": True,
+                        "crossfade_sec": 0.15,
+                        "loop_fade_sec": 0.5,
+                    },
+                    f,
+                )
+
+            out_path = os.path.join(td, "out_v2_full.mp4")
+            res = make_timelapse.process_folder(td, output_path=out_path, dry_run=True, tts_fn=fake_tts)
+            r = res["render"]
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(r["width"], 1080)
+            self.assertEqual(r["height"], 1920)
+            self.assertTrue(r["has_alt_sources"])
+            self.assertTrue(r["has_punch_cuts"])
+            self.assertEqual(r["overlay_count"], 1)
+            self.assertEqual(r["callout_count"], 2)
+            bm = r["beat_metrics"]
+            self.assertEqual(bm["fit_status"], "pass")
+            self.assertLessEqual(bm["max_intra_clip_gap_sec"], 0.40)
+            # 클립 경계 공백이 완만한 배속 맞춤으로 크게 줄어듦
+            self.assertLessEqual(bm["max_boundary_gap_sec"], 0.70)
+            self.assertIn("Anchor Y", make_timelapse.format_beat_metrics_markdown(bm))
 
 
 if __name__ == "__main__":

@@ -1,23 +1,26 @@
-"""글로벌 AI 타임랩스 쇼츠 제작기 (8초 9:16 클립 7개 합치기 + 영어 내레이션·자막 + ShowIt 비공개 업로드).
+"""글로벌 AI 타임랩스 쇼츠 제작기 (8초 9:16 클립 7개 합치기 + 비트/구간 영어 내레이션·자막·펀치컷·화면 라벨 + ShowIt 비공개 업로드).
 
 입력:
-  한 폴더에 clip_0.mp4 ~ clip_6.mp4 + job.json(제목, 설명, 해시태그, 루프 여부, narration 배열 등)
+  한 폴더에 clip_0.mp4 ~ clip_6.mp4 + job.json(제목, 설명, 해시태그, 루프 여부, beats 또는 narration 배열 등)
 
 동작:
   1) 7개 클립을 1080x1920(9:16) 30fps로 정규화해 순서대로 합침(소리 포함, 이음새 0~0.2초 크로스페이드)
   2) 루프 옵션이 켜져 있으면 마지막 장면에서 첫 장면으로 자연스럽게 이어지게(기본 0.5초 랩어라운드 크로스페이드)
   3) 총 길이가 60초를 넘으면 60초 이하가 되도록 영상·오디오 속도를 함께 맞춤
-  4) job JSON에 narration 배열(구간별 영어 1줄)이 있으면:
-     - 무료·키 없는 영어 음성(edge-tts 기본 en-US-AndrewNeural → gTTS → Windows SAPI / espeak-ng 폴백)으로 합성
-     - 각 줄이 해당 8초 구간 안에 끝나도록 넘칠 때만 최대 1.15배까지 말 속도 조정
-     - 내레이션이 나오는 구간 동안 Veo 현장 소리를 -12dB 안팎으로 부드럽게 낮춤(덕킹)
-     - 같은 문장을 1080x1920 하단 3분의 1 위(MarginV=640), 굵은 흰 글씨 + 검은 테두리, 한 줄 최대 32자 안팎으로 줄바꿈해 화면 자막으로 합성
-  5) 기존 youtube_upload.py를 재사용해 ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시(containsSyntheticMedia=true)로 업로드.
+  4) job JSON에 beats 배열([{clip, text, callout}])이 있으면(v2 모드):
+     - 한 클립 안 비트들을 순서대로 이어 읽기(비트 사이 공백 0.4초 이하), 클립 길이 초과 시 최대 1.15배까지만 가속(그래도 넘치면 자르지 않고 실패)
+     - 비트 시작마다 가운데 아래쪽 기준 1.0 ↔ punch_scale(기본 1.12) 하드컷 전환(줌 애니메이션·흔들림 없음)
+     - callout(label/arrow)이 있으면 해당 비트 동안 1.5~2초, 위쪽 하늘 자리(25~32%, 기본 0.28)에 흰 대문자 + 아래 대상까지 얇은 지시선/화살표(FFmpeg drawtext/drawbox)
+     - 비트 단위 ASS 자막을 위쪽 하늘 자리(기본 subtitle_pos_ratio=0.18, 블록 가운데 기준, 위 8%·아래 20%·오른쪽 12% 회피)에 1줄 우선·최대 2줄·32자 균형 줄바꿈으로 합성
+  5) beats가 없고 narration 배열(구간별 영어 1줄)이 있으면 기존 7줄 방식(하위 호환)으로 동작
+  6) 내레이션 구간 동안 Veo 현장 소리를 -12dB 안팎으로 부드럽게 낮춤(덕킹)
+  7) 기존 youtube_upload.py를 재사용해 ShowIt(@ShowIt-p3f) 채널에 비공개(private) + AI 표시(containsSyntheticMedia=true)로 업로드.
      ShowIt 인증 토큰(SHOWIT_YT_REFRESH_TOKEN 등)이 없거나 --dry-run이면 업로드는 건너뛰고 메타데이터만 출력.
 """
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -41,6 +44,9 @@ MAX_DURATION_SEC = 60.0
 SPEEDUP_SAFETY_MARGIN_SEC = 0.30
 
 DEFAULT_TTS_VOICE = "en-US-AndrewNeural"
+DEFAULT_TTS_RATE = "+0%"
+MIN_TTS_RATE_PCT = -30
+MAX_TTS_RATE_PCT = 30
 MAX_NARRATION_SPEED = 1.15
 DEFAULT_DUCK_DB = -12.0
 DUCK_RAMP_SEC = 0.20
@@ -48,12 +54,68 @@ SEGMENT_PAD_START_SEC = 0.15
 SEGMENT_PAD_END_SEC = 0.15
 
 SUBTITLE_MAX_CHARS = 32
-SUBTITLE_FONT_SIZE = 56
-SUBTITLE_MARGIN_L = 60
-SUBTITLE_MARGIN_R = 60
-SUBTITLE_MARGIN_V = 640  # 1920px 세로의 하단 3분의 1(640px) 바로 위
-SUBTITLE_OUTLINE = 6
+SUBTITLE_MAX_LINES = 2
+SUBTITLE_FONT_SIZE = 48  # 기존 56px 대비 약 15% 축소
+SUBTITLE_LINE_HEIGHT_RATIO = 1.25
+TOP_SAFE_RATIO = 0.08     # 위 8% (유튜브 상단 버튼 자리)
+BOTTOM_SAFE_RATIO = 0.20  # 아래 20% (제목·설명 자리)
+RIGHT_SAFE_RATIO = 0.12   # 오른쪽 12% (좋아요·댓글 버튼 자리)
+SUBTITLE_MARGIN_L = 54
+SUBTITLE_MARGIN_R = 140   # 1080 * 0.12 = 129.6px 회피
+SUBTITLE_MARGIN_V = 280
+DEFAULT_SUBTITLE_POS_RATIO = 0.18  # 위쪽 하늘 자리 (자막 블록 가운데 기준, 위 8% 회피)
+MIN_SUBTITLE_POS_RATIO = 0.12
+MAX_SUBTITLE_POS_RATIO = 0.76
+SUBTITLE_OUTLINE = 5
 SUBTITLE_SHADOW = 2
+
+DEFAULT_PUNCH_SCALE = 1.12
+MIN_PUNCH_SCALE = 1.0
+MAX_PUNCH_SCALE = 1.30
+DEFAULT_ZOOM_TIERS = (1.00, 1.18, 1.30)
+DEFAULT_ANCHOR_Y_TIERS = (0.50, 0.58, 0.66)
+MIN_ANCHOR_Y = 0.20
+MAX_ANCHOR_Y = 0.85
+MAX_MOTION_RATE_PER_SEC = 0.12
+
+DEFAULT_SUBTITLE_MAX_CHUNK_SEC = 2.0
+MIN_SUBTITLE_MAX_CHUNK_SEC = 0.8
+MAX_SUBTITLE_MAX_CHUNK_SEC = 10.0
+
+MAX_BEAT_GAP_SEC = 0.40
+DEFAULT_BEAT_GAP_MAX_SEC = 0.40
+MIN_BEAT_GAP_SEC = 0.08
+BEAT_EDGE_PAD_SEC = 0.05
+DEFAULT_TAIL_SILENCE_MAX_SEC = 1.15
+MIN_TAIL_SILENCE_MAX_SEC = 0.10
+MAX_TAIL_SILENCE_MAX_SEC = 2.00
+MAX_CLIP_TIMELAPSE_SPEED = 1.45
+DEFAULT_DIAGRAM_DURATION_SEC = 3.0
+DEFAULT_DIAGRAM_BG_ALPHA = 212
+DIAGRAM_LABEL_FONT_SIZE = 34
+DIAGRAM_LABELS = ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF")
+
+DEFAULT_CALLOUT_X_RATIO = 0.44
+DEFAULT_CALLOUT_Y_RATIO = 0.28  # 위쪽 하늘 자리(자막 0.18과 겹치지 않는 25~32% 구간)
+DEFAULT_CALLOUT_TARGET_Y_RATIO = 0.56  # 가리키는 대상까지 내려가는 얇은 지시선 끝 높이
+DEFAULT_CALLOUT_DURATION_SEC = 1.80
+MIN_CALLOUT_DURATION_SEC = 0.50
+MAX_CALLOUT_DURATION_SEC = 4.00
+CALLOUT_FONT_SIZE = 34
+LABEL_BOX_FILL_RGBA = (10, 22, 40, 236)
+LABEL_BOX_BORDER_RGBA = (248, 252, 255, 245)
+LABEL_BOX_FILL_FFMPEG = "0x0A1628@0.92"
+LABEL_BOX_BORDER_FFMPEG = "white@0.95"
+
+
+class BeatOverflowError(RuntimeError):
+    """비트 내레이션이 최대 배속(1.15배)으로도 클립 길이를 넘길 때 발생(음성 자르지 않음)."""
+
+    def __init__(self, message, overflow_beats=None, tracks=None, metrics=None):
+        super().__init__(message)
+        self.overflow_beats = overflow_beats or []
+        self.tracks = tracks or []
+        self.metrics = metrics or {}
 
 SHOWIT_CHANNEL_HANDLE = "@ShowIt-p3f"
 SHOWIT_CHANNEL_ID = "UC5YJI9-LqtowXULE0_wclvg"
@@ -200,6 +262,36 @@ def normalize_hashtags(raw):
     return out
 
 
+def normalize_tts_rate(raw):
+    """edge-tts 말 속도(tts_rate: '-8%', '+0%' 또는 배율 0.92 등) 검증 및 정규화."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        mult = float(raw)
+        if mult < 0.70 or mult > 1.30:
+            raise ValueError(f"tts_rate 배율은 0.70~1.30 범위여야 합니다: {mult}")
+        pct = int(round((mult - 1.0) * 100.0))
+        return f"{pct:+d}%"
+    text = str(raw).strip()
+    if not text:
+        return None
+    m = re.fullmatch(r"([+-]?\d+)%", text)
+    if not m:
+        raise ValueError(f"tts_rate는 '-8%' 형식의 퍼센트 문자열 또는 0.70~1.30 배율이어야 합니다: {raw!r}")
+    pct = int(m.group(1))
+    if pct < MIN_TTS_RATE_PCT or pct > MAX_TTS_RATE_PCT:
+        raise ValueError(f"tts_rate는 {MIN_TTS_RATE_PCT:+d}%~{MAX_TTS_RATE_PCT:+d}% 범위여야 합니다: {raw!r}")
+    return f"{pct:+d}%"
+
+
+def tts_rate_to_multiplier(rate):
+    """'-8%' 같은 edge-tts rate 문자열을 배율(0.92 등)로 변환."""
+    norm = normalize_tts_rate(rate)
+    if not norm:
+        return 1.0
+    return round(1.0 + int(norm[:-1]) / 100.0, 4)
+
+
 def normalize_narration(raw):
     """편 정보 JSON의 narration 배열(8초 구간별 영어 1줄) 검증 및 정규화."""
     if raw is None:
@@ -215,6 +307,307 @@ def normalize_narration(raw):
             raise ValueError(f"narration[{idx}]는 문자열이어야 합니다: {type(item).__name__}")
         lines.append(" ".join(item.split()))
     return lines
+
+
+def normalize_callout(raw, beat_idx=0):
+    """비트의 화면 라벨/화살표(callout) 설정 검증 및 정규화."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"beats[{beat_idx}].callout은 null 또는 객체(dict)여야 합니다.")
+    text = " ".join(str(raw.get("text") or "").split())
+    if not text:
+        raise ValueError(f"beats[{beat_idx}].callout.text가 비어 있습니다.")
+
+    kind = str(raw.get("kind") or "label").strip().lower()
+    if kind not in ("label", "arrow"):
+        raise ValueError(f"beats[{beat_idx}].callout.kind는 'label' 또는 'arrow'여야 합니다: {kind!r}")
+
+    if raw.get("x_ratio") is not None:
+        x_ratio = float(raw["x_ratio"])
+    elif raw.get("x") is not None:
+        x_ratio = float(raw["x"]) / float(TARGET_WIDTH)
+    else:
+        x_ratio = DEFAULT_CALLOUT_X_RATIO
+    if x_ratio < 0.05 or x_ratio > 0.95:
+        raise ValueError(f"beats[{beat_idx}].callout.x_ratio는 0.05~0.95 범위여야 합니다: {x_ratio}")
+
+    if raw.get("y_ratio") is not None:
+        y_ratio = float(raw["y_ratio"])
+    elif raw.get("y") is not None:
+        y_ratio = float(raw["y"]) / float(TARGET_HEIGHT)
+    else:
+        y_ratio = DEFAULT_CALLOUT_Y_RATIO
+    if y_ratio < 0.05 or y_ratio > 0.85:
+        raise ValueError(f"beats[{beat_idx}].callout.y_ratio는 0.05~0.85 범위여야 합니다: {y_ratio}")
+
+    duration_sec = float(raw.get("duration_sec", DEFAULT_CALLOUT_DURATION_SEC))
+    if duration_sec < MIN_CALLOUT_DURATION_SEC or duration_sec > MAX_CALLOUT_DURATION_SEC:
+        raise ValueError(
+            f"beats[{beat_idx}].callout.duration_sec는 {MIN_CALLOUT_DURATION_SEC}~{MAX_CALLOUT_DURATION_SEC}초 "
+            f"범위여야 합니다: {duration_sec}"
+        )
+
+    direction = str(raw.get("direction") or "down").strip().lower()
+    if direction not in ("down", "up", "left", "right"):
+        raise ValueError(
+            f"beats[{beat_idx}].callout.direction은 down/up/left/right 중 하나여야 합니다: {direction!r}"
+        )
+
+    target_y_ratio = None
+    if raw.get("target_y_ratio") is not None:
+        target_y_ratio = float(raw["target_y_ratio"])
+        if target_y_ratio < 0.15 or target_y_ratio > 0.78:
+            raise ValueError(
+                f"beats[{beat_idx}].callout.target_y_ratio는 0.15~0.78 범위여야 합니다: {target_y_ratio}"
+            )
+
+    return {
+        "text": text,
+        "display_text": text.upper(),
+        "kind": kind,
+        "x_ratio": round(x_ratio, 4),
+        "y_ratio": round(y_ratio, 4),
+        "target_y_ratio": round(target_y_ratio, 4) if target_y_ratio is not None else None,
+        "duration_sec": round(duration_sec, 3),
+        "direction": direction,
+    }
+
+
+def normalize_motion(raw, beat_idx=0):
+    """사건 비트용 느린 당기기/물러나기(motion) 설정 검증 및 정규화."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"beats[{beat_idx}].motion은 null 또는 객체(dict)여야 합니다.")
+    mtype = str(raw.get("type") or "none").strip().lower()
+    if mtype in ("", "none", "static"):
+        return None
+    if mtype not in ("push_in", "pull_out"):
+        raise ValueError(
+            f"beats[{beat_idx}].motion.type은 'push_in', 'pull_out', 'none' 중 하나여야 합니다: {mtype!r}"
+        )
+    default_rate = 0.06 if mtype == "push_in" else 0.03
+    rate = float(raw.get("rate_per_sec", default_rate))
+    if rate <= 0.0 or rate > MAX_MOTION_RATE_PER_SEC:
+        raise ValueError(
+            f"beats[{beat_idx}].motion.rate_per_sec는 0 초과 {MAX_MOTION_RATE_PER_SEC} 이하여야 합니다: {rate}"
+        )
+    return {"type": mtype, "rate_per_sec": round(rate, 4)}
+
+
+def normalize_source_name(raw, beat_idx=0):
+    """비트 화면 교체용 source 이름('clip_N', 'alt_low' 등) 검증 및 정규화."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if "/" in text or "\\" in text or ".." in text:
+        raise ValueError(f"beats[{beat_idx}].source 경로에 허용되지 않는 문자가 있습니다: {raw!r}")
+    if text.lower().endswith(".mp4"):
+        text = text[:-4]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", text):
+        raise ValueError(f"beats[{beat_idx}].source 이름이 잘못되었습니다: {raw!r}")
+    return text
+
+
+def normalize_overlays(raw, beat_count=0):
+    """단면 도해 등 코드 생성 전체화면 오버레이 목록 검증 및 정규화."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("overlays는 오버레이 객체 리스트(배열)여야 합니다.")
+    out = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"overlays[{idx}]는 객체(dict)여야 합니다.")
+        otype = str(item.get("type") or "cross_section").strip().lower()
+        if otype not in ("cross_section",):
+            raise ValueError(f"overlays[{idx}].type이 지원되지 않습니다: {otype!r}")
+        oid = str(item.get("id") or f"{otype}_{idx + 1}").strip()
+        start_beat = item.get("start_beat")
+        end_beat = item.get("end_beat", start_beat)
+        if isinstance(start_beat, bool) or not isinstance(start_beat, int):
+            raise ValueError(f"overlays[{idx}].start_beat는 정수여야 합니다: {start_beat!r}")
+        if isinstance(end_beat, bool) or not isinstance(end_beat, int):
+            raise ValueError(f"overlays[{idx}].end_beat는 정수여야 합니다: {end_beat!r}")
+        if beat_count > 0 and (start_beat < 0 or end_beat >= beat_count or end_beat < start_beat):
+            raise ValueError(
+                f"overlays[{idx}] beat 범위({start_beat}~{end_beat})가 beats 수({beat_count})를 벗어났습니다."
+            )
+        dur = float(item.get("duration_sec", DEFAULT_DIAGRAM_DURATION_SEC))
+        if dur < 0.5 or dur > 10.0:
+            raise ValueError(f"overlays[{idx}].duration_sec는 0.5~10.0초 범위여야 합니다: {dur}")
+        bg_alpha = int(item.get("bg_alpha", DEFAULT_DIAGRAM_BG_ALPHA))
+        if bg_alpha < 100 or bg_alpha > 250:
+            raise ValueError(f"overlays[{idx}].bg_alpha는 100~250 범위여야 합니다: {bg_alpha}")
+        out.append(
+            {
+                "id": oid,
+                "type": otype,
+                "start_beat": start_beat,
+                "end_beat": end_beat,
+                "duration_sec": round(dur, 3),
+                "bg_alpha": bg_alpha,
+            }
+        )
+    return out
+
+
+def normalize_beats(raw, clip_count=CLIP_COUNT):
+    """편 정보 JSON의 beats 배열([{clip, text, callout, scale, anchor_y, motion, source, source_start}]) 검증 및 정규화."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("beats는 비트 객체 리스트(배열)여야 합니다.")
+    beats = []
+    prev_clip = -1
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"beats[{idx}]는 객체(dict)여야 합니다: {type(item).__name__}")
+        clip_raw = item.get("clip")
+        if isinstance(clip_raw, bool) or not isinstance(clip_raw, int):
+            raise ValueError(f"beats[{idx}].clip은 0~{clip_count - 1} 정수여야 합니다: {clip_raw!r}")
+        if clip_raw < 0 or clip_raw >= clip_count:
+            raise ValueError(f"beats[{idx}].clip이 범위(0~{clip_count - 1})를 벗어났습니다: {clip_raw}")
+        if clip_raw < prev_clip:
+            raise ValueError(
+                f"beats[{idx}].clip({clip_raw})이 이전 비트의 clip({prev_clip})보다 작습니다. 클립 순서대로 배치하세요."
+            )
+        prev_clip = clip_raw
+
+        text_raw = item.get("text")
+        if not isinstance(text_raw, str):
+            raise ValueError(f"beats[{idx}].text는 문자열이어야 합니다: {type(text_raw).__name__}")
+        text = " ".join(text_raw.split())
+        if not text:
+            raise ValueError(f"beats[{idx}].text가 비어 있습니다.")
+
+        callout = normalize_callout(item.get("callout"), beat_idx=idx)
+        scale_val = None
+        if item.get("scale") is not None:
+            scale_val = round(float(item["scale"]), 4)
+            if scale_val < MIN_PUNCH_SCALE or scale_val > MAX_PUNCH_SCALE:
+                raise ValueError(
+                    f"beats[{idx}].scale은 {MIN_PUNCH_SCALE}~{MAX_PUNCH_SCALE} 범위여야 합니다(720p 화질 상한 1.30): {scale_val}"
+                )
+
+        anchor_y = None
+        if item.get("anchor_y") is not None:
+            anchor_y = round(float(item["anchor_y"]), 4)
+            if anchor_y < MIN_ANCHOR_Y or anchor_y > MAX_ANCHOR_Y:
+                raise ValueError(
+                    f"beats[{idx}].anchor_y는 {MIN_ANCHOR_Y}~{MAX_ANCHOR_Y} 범위여야 합니다: {anchor_y}"
+                )
+
+        motion = normalize_motion(item.get("motion"), beat_idx=idx)
+        source = normalize_source_name(item.get("source"), beat_idx=idx)
+        source_start = None
+        if item.get("source_start") is not None:
+            source_start = round(float(item["source_start"]), 3)
+            if source_start < 0.0:
+                raise ValueError(f"beats[{idx}].source_start는 0 이상이어야 합니다: {source_start}")
+
+        entry = {
+            "beat_index": idx,
+            "clip": clip_raw,
+            "text": text,
+            "callout": callout,
+            "scale": scale_val,
+            "anchor_y": anchor_y,
+            "motion": motion,
+            "source": source,
+            "source_start": source_start,
+        }
+        if item.get("role") is not None:
+            entry["role"] = str(item["role"]).strip()
+        beats.append(entry)
+    return beats
+
+
+def assign_beat_framing(
+    norm_beats,
+    punch_scale=DEFAULT_PUNCH_SCALE,
+    zoom_tiers=None,
+    anchor_y_tiers=None,
+):
+    """비트별 (scale, anchor_y, motion) 배치 확정.
+
+    - zoom_tiers가 지정되었거나 비트에 개별 scale/anchor_y가 있으면 3단계(기본 1.00/1.18/1.30 + 50/58/66%) 모드로 동작하며
+      연속된 두 비트가 같은 배율 단계를 쓰지 못하도록 엄격 검증.
+    - 그 외(레거시 2단계 모드)는 1.0 ↔ punch_scale(가운데 아래쪽 기준) 하위 호환 유지.
+    """
+    has_v2_framing = bool(zoom_tiers) or any(
+        b.get("scale") is not None or b.get("anchor_y") is not None for b in norm_beats
+    )
+    if not has_v2_framing:
+        out = []
+        for b in norm_beats:
+            bi = b["beat_index"]
+            sc = 1.0 if (bi % 2 == 0) else float(punch_scale)
+            out.append({"scale": round(sc, 4), "anchor_y": None, "motion": b.get("motion")})
+        return out
+
+    tiers = [round(float(x), 4) for x in (zoom_tiers or DEFAULT_ZOOM_TIERS)]
+    if len(tiers) < 2:
+        raise ValueError("zoom_tiers는 최소 2개 이상의 배율 단계를 포함해야 합니다.")
+    for sc in tiers:
+        if sc < MIN_PUNCH_SCALE or sc > MAX_PUNCH_SCALE:
+            raise ValueError(f"zoom_tiers 배율은 {MIN_PUNCH_SCALE}~{MAX_PUNCH_SCALE} 범위여야 합니다: {sc}")
+    anchors = [round(float(x), 4) for x in (anchor_y_tiers or DEFAULT_ANCHOR_Y_TIERS)]
+    for ay in anchors:
+        if ay < MIN_ANCHOR_Y or ay > MAX_ANCHOR_Y:
+            raise ValueError(f"anchor_y_tiers 값은 {MIN_ANCHOR_Y}~{MAX_ANCHOR_Y} 범위여야 합니다: {ay}")
+
+    out = []
+    prev_scale = None
+    for idx, b in enumerate(norm_beats):
+        if b.get("scale") is not None:
+            sc = round(float(b["scale"]), 4)
+            if prev_scale is not None and abs(sc - prev_scale) < 1e-3:
+                raise ValueError(
+                    f"beats[{idx}]와 beats[{idx - 1}]의 확대 배율({sc})이 연속으로 같습니다(같은 단계 연속 금지)."
+                )
+        else:
+            cand = tiers[idx % len(tiers)]
+            if prev_scale is not None and abs(cand - prev_scale) < 1e-3:
+                cand = tiers[(idx + 1) % len(tiers)]
+            sc = cand
+
+        if b.get("anchor_y") is not None:
+            ay = round(float(b["anchor_y"]), 4)
+        elif sc <= 1.0 + 1e-4:
+            ay = anchors[0]
+        else:
+            ay = anchors[idx % len(anchors)]
+
+        out.append({"scale": sc, "anchor_y": ay, "motion": b.get("motion")})
+        prev_scale = sc
+    return out
+
+
+def discover_extra_sources(input_dir, norm_beats, clip_count=CLIP_COUNT):
+    """beats[].source에 지정된 대체 클립(alt_low.mp4 또는 다른 슬롯 clip_N.mp4)을 별도 입력으로 검증·수집."""
+    seen = set()
+    extras = []
+    for b in norm_beats or []:
+        src = b.get("source")
+        if not src:
+            continue
+        default_slot = f"clip_{b['clip']}"
+        if src == default_slot and b.get("source_start") is None:
+            continue
+        if src in seen:
+            continue
+        seen.add(src)
+        path = os.path.join(input_dir, f"{src}.mp4")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(
+                f"beats[{b['beat_index']}].source={src!r}에 해당하는 클립 파일이 없습니다: {path}"
+            )
+        extras.append({"name": src, "path": path})
+    return extras
 
 
 def load_job(input_dir, job_path=None):
@@ -265,7 +658,10 @@ def load_job(input_dir, job_path=None):
         raise ValueError("loop_mode는 'crossfade' 또는 'fade'여야 합니다.")
 
     narration = normalize_narration(raw.get("narration"))
+    beats = normalize_beats(raw.get("beats"))
+    overlays = normalize_overlays(raw.get("overlays"), beat_count=len(beats))
     voice = str(raw.get("voice") or os.environ.get("TIMELAPSE_TTS_VOICE") or DEFAULT_TTS_VOICE).strip()
+    tts_rate = normalize_tts_rate(raw.get("tts_rate"))
     duck_db = float(raw.get("duck_db", DEFAULT_DUCK_DB))
     if duck_db < -30.0 or duck_db > 0.0:
         raise ValueError(f"duck_db는 -30.0~0.0 dB 범위여야 합니다: {duck_db}")
@@ -278,16 +674,98 @@ def load_job(input_dir, job_path=None):
     if subtitle_max_chars < 16 or subtitle_max_chars > 48:
         raise ValueError(f"subtitle_max_chars는 16~48 범위여야 합니다: {subtitle_max_chars}")
 
+    subtitle_pos_ratio = float(raw.get("subtitle_pos_ratio", DEFAULT_SUBTITLE_POS_RATIO))
+    if subtitle_pos_ratio < MIN_SUBTITLE_POS_RATIO or subtitle_pos_ratio > MAX_SUBTITLE_POS_RATIO:
+        raise ValueError(
+            f"subtitle_pos_ratio는 {MIN_SUBTITLE_POS_RATIO:.2f}~{MAX_SUBTITLE_POS_RATIO:.2f} 범위여야 합니다: "
+            f"{subtitle_pos_ratio}"
+        )
+
+    subtitle_max_chunk_sec = None
+    if raw.get("subtitle_max_chunk_sec") is not None:
+        subtitle_max_chunk_sec = float(raw["subtitle_max_chunk_sec"])
+        if subtitle_max_chunk_sec < MIN_SUBTITLE_MAX_CHUNK_SEC or subtitle_max_chunk_sec > MAX_SUBTITLE_MAX_CHUNK_SEC:
+            raise ValueError(
+                f"subtitle_max_chunk_sec는 {MIN_SUBTITLE_MAX_CHUNK_SEC}~{MAX_SUBTITLE_MAX_CHUNK_SEC}초 범위여야 합니다: "
+                f"{subtitle_max_chunk_sec}"
+            )
+
+    punch_scale = float(raw.get("punch_scale", DEFAULT_PUNCH_SCALE))
+    if punch_scale < MIN_PUNCH_SCALE or punch_scale > MAX_PUNCH_SCALE:
+        raise ValueError(
+            f"punch_scale은 {MIN_PUNCH_SCALE}~{MAX_PUNCH_SCALE} 범위여야 합니다: {punch_scale}"
+        )
+
+    zoom_tiers = None
+    if raw.get("zoom_tiers") is not None:
+        if not isinstance(raw["zoom_tiers"], list) or len(raw["zoom_tiers"]) < 2:
+            raise ValueError("zoom_tiers는 2개 이상의 배율 숫자 리스트여야 합니다.")
+        zoom_tiers = [round(float(x), 4) for x in raw["zoom_tiers"]]
+        for sc in zoom_tiers:
+            if sc < MIN_PUNCH_SCALE or sc > MAX_PUNCH_SCALE:
+                raise ValueError(f"zoom_tiers 배율은 {MIN_PUNCH_SCALE}~{MAX_PUNCH_SCALE} 범위여야 합니다: {sc}")
+
+    anchor_y_tiers = None
+    if raw.get("anchor_y_tiers") is not None:
+        if not isinstance(raw["anchor_y_tiers"], list) or not raw["anchor_y_tiers"]:
+            raise ValueError("anchor_y_tiers는 비어 있지 않은 기준점 비율 리스트여야 합니다.")
+        anchor_y_tiers = [round(float(x), 4) for x in raw["anchor_y_tiers"]]
+        for ay in anchor_y_tiers:
+            if ay < MIN_ANCHOR_Y or ay > MAX_ANCHOR_Y:
+                raise ValueError(f"anchor_y_tiers 값은 {MIN_ANCHOR_Y}~{MAX_ANCHOR_Y} 범위여야 합니다: {ay}")
+
+    if beats:
+        # 연속 동일 단계 금지 등 사전 검증
+        assign_beat_framing(
+            beats,
+            punch_scale=punch_scale,
+            zoom_tiers=zoom_tiers,
+            anchor_y_tiers=anchor_y_tiers,
+        )
+
+    raw_gap_max = raw.get("beat_gap_max_sec", raw.get("gap_max_sec", DEFAULT_BEAT_GAP_MAX_SEC))
+    beat_gap_max_sec = float(raw_gap_max)
+    if beat_gap_max_sec < 0.0 or beat_gap_max_sec > MAX_BEAT_GAP_SEC:
+        raise ValueError(f"beat_gap_max_sec는 0.0~{MAX_BEAT_GAP_SEC}초 범위여야 합니다: {beat_gap_max_sec}")
+
+    clip_boundary_gap_max_sec = None
+    if raw.get("clip_boundary_gap_max_sec") is not None:
+        clip_boundary_gap_max_sec = float(raw["clip_boundary_gap_max_sec"])
+        if clip_boundary_gap_max_sec < 0.10 or clip_boundary_gap_max_sec > 2.0:
+            raise ValueError(
+                f"clip_boundary_gap_max_sec는 0.10~2.0초 범위여야 합니다: {clip_boundary_gap_max_sec}"
+            )
+
+    tail_silence_max_sec = None
+    if raw.get("tail_silence_max_sec") is not None:
+        tail_silence_max_sec = float(raw["tail_silence_max_sec"])
+        if tail_silence_max_sec < MIN_TAIL_SILENCE_MAX_SEC or tail_silence_max_sec > MAX_TAIL_SILENCE_MAX_SEC:
+            raise ValueError(
+                f"tail_silence_max_sec는 {MIN_TAIL_SILENCE_MAX_SEC:.2f}~{MAX_TAIL_SILENCE_MAX_SEC:.2f}초 "
+                f"범위여야 합니다: {tail_silence_max_sec}"
+            )
+
     return {
         "id": str(raw.get("id") or os.path.splitext(os.path.basename(path))[0]).strip(),
         "title": title,
         "description": str(raw.get("description") or "").strip(),
         "hashtags": normalize_hashtags(raw.get("hashtags")),
         "narration": narration,
+        "beats": beats,
+        "overlays": overlays,
         "voice": voice,
+        "tts_rate": tts_rate,
         "duck_db": duck_db,
         "max_narration_speed": max_narration_speed,
         "subtitle_max_chars": subtitle_max_chars,
+        "subtitle_pos_ratio": subtitle_pos_ratio,
+        "subtitle_max_chunk_sec": subtitle_max_chunk_sec,
+        "punch_scale": punch_scale,
+        "zoom_tiers": zoom_tiers,
+        "anchor_y_tiers": anchor_y_tiers,
+        "beat_gap_max_sec": beat_gap_max_sec,
+        "clip_boundary_gap_max_sec": clip_boundary_gap_max_sec,
+        "tail_silence_max_sec": tail_silence_max_sec,
         "loop": bool(raw.get("loop", True)),
         "crossfade_sec": crossfade,
         "loop_fade_sec": loop_fade,
@@ -377,9 +855,43 @@ def default_subtitle_font():
 
 
 def escape_ffmpeg_filter_path(path):
-    """FFmpeg subtitles 필터용 경로 이스케이프 (Windows 드라이브 콜론 및 역슬래시 대응)."""
+    """FFmpeg subtitles/drawtext fontfile 필터용 경로 이스케이프 (Windows 드라이브 콜론 및 역슬래시 대응)."""
     norm = os.path.abspath(path).replace("\\", "/")
     return norm.replace(":", "\\:").replace("'", "\\'")
+
+
+def escape_ffmpeg_drawtext(text):
+    """FFmpeg drawtext text 값 특수문자 이스케이프."""
+    s = str(text)
+    s = s.replace("\\", "\\\\")
+    s = s.replace(":", "\\:")
+    s = s.replace("'", "\\'")
+    s = s.replace("%", "\\%")
+    return s
+
+
+def find_callout_fontfile():
+    """화면 라벨(drawtext)용 굵은 산세리프 폰트 파일 경로를 찾고 없으면 None 반환."""
+    env_font = os.environ.get("TIMELAPSE_CALLOUT_FONT", "").strip()
+    if env_font and os.path.isfile(env_font):
+        return env_font
+    candidates = (
+        [
+            "C:/Windows/Fonts/arialbd.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+        if os.name == "nt"
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+    )
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def ass_time(sec):
@@ -444,6 +956,418 @@ def wrap_subtitle_lines(text, max_chars=SUBTITLE_MAX_CHARS):
     return lines
 
 
+def compute_subtitle_block_bounds(
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
+    line_count=SUBTITLE_MAX_LINES,
+    font_size=SUBTITLE_FONT_SIZE,
+    outline=SUBTITLE_OUTLINE,
+):
+    """자막 블록의 중심·여백·외곽 경계(px) 계산 (위 8%·아래 20%·오른쪽 12% 안전영역 보장)."""
+    w = int(width)
+    h = int(height)
+    ratio = float(DEFAULT_SUBTITLE_POS_RATIO if subtitle_pos_ratio is None else subtitle_pos_ratio)
+    if ratio < MIN_SUBTITLE_POS_RATIO or ratio > MAX_SUBTITLE_POS_RATIO:
+        raise ValueError(
+            f"subtitle_pos_ratio는 {MIN_SUBTITLE_POS_RATIO:.2f}~{MAX_SUBTITLE_POS_RATIO:.2f} 범위여야 합니다: {ratio}"
+        )
+
+    lines = max(1, min(SUBTITLE_MAX_LINES, int(line_count)))
+    top_safe_px = int(math.ceil(h * TOP_SAFE_RATIO))
+    bottom_safe_px = int(math.floor(h * (1.0 - BOTTOM_SAFE_RATIO)))
+    right_safe_px = int(math.floor(w * (1.0 - RIGHT_SAFE_RATIO)))
+
+    margin_r = max(SUBTITLE_MARGIN_R if w == TARGET_WIDTH else 0, w - right_safe_px + 10)
+    margin_l = max(40, min(SUBTITLE_MARGIN_L, int(round(w * 0.05))))
+    avail_w = max(120, w - margin_l - margin_r)
+    center_x = margin_l + avail_w // 2
+
+    block_h = int(round(lines * float(font_size) * SUBTITLE_LINE_HEIGHT_RATIO + 2.0 * float(outline)))
+    half_h = (block_h + 1) // 2
+    center_y = int(round(h * ratio))
+    center_y = max(top_safe_px + half_h + 4, min(bottom_safe_px - half_h - 4, center_y))
+
+    return {
+        "center_x": center_x,
+        "center_y": center_y,
+        "margin_l": margin_l,
+        "margin_r": margin_r,
+        "top_y": center_y - half_h,
+        "bottom_y": center_y + half_h,
+        "left_x": margin_l,
+        "right_x": w - margin_r,
+        "block_height": block_h,
+        "avail_width": avail_w,
+        "top_safe_px": top_safe_px,
+        "bottom_safe_px": bottom_safe_px,
+        "right_safe_px": right_safe_px,
+    }
+
+
+_SUBTITLE_PHRASE_STARTERS = frozenset(
+    {
+        "inside", "into", "under", "underneath", "instead", "before", "after",
+        "through", "over", "without", "while", "where", "when", "because",
+        "although", "until", "so", "but", "and", "or", "to", "for", "with", "from",
+    }
+)
+_SUBTITLE_WEAK_ENDINGS = frozenset(
+    {
+        "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "from",
+        "with", "as", "is", "are", "was", "were", "will", "would", "can",
+        "could", "their", "its", "my", "our", "this", "that", "these", "those", "only",
+    }
+)
+
+
+def split_subtitle_at_natural_break(
+    text,
+    duration_sec,
+    max_chunk_sec=DEFAULT_SUBTITLE_MAX_CHUNK_SEC,
+    max_chars=SUBTITLE_MAX_CHARS,
+):
+    """2초를 넘는 문장만 자연스러운 끊는 곳에서 자막을 2개(필요 시 재귀 분할)로 나눔. 내레이션 원문은 그대로 유지."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return []
+    dur = float(duration_sec)
+    cap = float(max_chunk_sec)
+    words = cleaned.split(" ")
+    if dur <= cap + 1e-3 or len(words) < 2:
+        return [cleaned]
+
+    best_k = None
+    best_cost = None
+    for k in range(1, len(words)):
+        left = " ".join(words[:k])
+        right = " ".join(words[k:])
+        total = max(1, len(left) + len(right))
+        t_left = dur * (len(left) / total)
+        t_right = dur * (len(right) / total)
+
+        cost = 0.0
+        overflow = max(0.0, t_left - cap) + max(0.0, t_right - cap)
+        if overflow > 0.0:
+            cost += 1000.0 * overflow
+        if left[-1] in ".?!":
+            cost -= 60.0
+        elif left[-1] in ",;:—":
+            cost -= 35.0
+        nxt_word = words[k].lower().strip(",.;:?!\"'()")
+        prev_word = words[k - 1].lower().strip(",.;:?!\"'()")
+        if nxt_word in _SUBTITLE_PHRASE_STARTERS:
+            cost -= 22.0
+        if prev_word in _SUBTITLE_WEAK_ENDINGS and left[-1] not in ",.;:?!":
+            cost += 30.0
+        if len(left) <= max_chars and len(right) <= max_chars:
+            cost -= 18.0
+        cost += 25.0 * abs((len(left) / total) - 0.5)
+
+        if best_cost is None or cost < best_cost:
+            best_cost = cost
+            best_k = k
+
+    left = " ".join(words[:best_k])
+    right = " ".join(words[best_k:])
+    total = max(1, len(left) + len(right))
+    t_left = dur * (len(left) / total)
+    t_right = dur * (len(right) / total)
+
+    parts = []
+    if t_left > cap + 0.05 and len(left.split(" ")) >= 2:
+        parts.extend(split_subtitle_at_natural_break(left, t_left, max_chunk_sec=cap, max_chars=max_chars))
+    else:
+        parts.append(left)
+    if t_right > cap + 0.05 and len(right.split(" ")) >= 2:
+        parts.extend(split_subtitle_at_natural_break(right, t_right, max_chunk_sec=cap, max_chars=max_chars))
+    else:
+        parts.append(right)
+    return parts
+
+
+def _load_pil_font(size):
+    """Pillow 도해 렌더링용 굵은 산세리프 폰트 로드(OS별 기본 폰트 자동 탐색)."""
+    from PIL import ImageFont  # noqa: PLC0415
+
+    fontfile = find_callout_fontfile()
+    if fontfile:
+        try:
+            return ImageFont.truetype(fontfile, int(size))
+        except Exception:  # noqa: BLE001
+            pass
+    return ImageFont.load_default()
+
+
+def _segment_intersects_rect(x1, y1, x2, y2, rect):
+    """선분 (x1,y1)-(x2,y2)가 사각형 (rx0, ry0, rx1, ry1)과 교차하는지(Liang-Barsky) 검사."""
+    rx0, ry0, rx1, ry1 = rect
+    dx = x2 - x1
+    dy = y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x1 - rx0),
+        (dx, rx1 - x1),
+        (-dy, y1 - ry0),
+        (dy, ry1 - y1),
+    ):
+        if p == 0:
+            if q < 0:
+                return False
+        else:
+            r = q / float(p)
+            if p < 0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def render_cross_section_diagram(
+    out_png,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
+):
+    """크레딧 0, 코드로 그리는 9:16 단면 도해.
+
+    라벨은 4개만(GAP·STEEL LEGS·BEDROCK·ICE CLIFF) 동일 폰트 크기(>=32px)와 동일 박스 모양·색으로 배치하고,
+    데크 밑면~지면 사이 세로 브래킷 1개와 글자 없는 바람 화살표를 표시한다.
+    선·화살표·해칭이 어떤 라벨 상자도 지나가지 않도록 사전에 경계를 계산해 회피한다.
+    """
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+
+    w = int(width)
+    h = int(height)
+    sx = w / 1080.0
+    sy = h / 1920.0
+
+    def px(x):
+        return int(round(x * sx))
+
+    def py(y):
+        return int(round(y * sy))
+
+    def pt(x, y):
+        return (px(x), py(y))
+
+    # 반투명 어두운 바탕 + 별도 레이어 알파 합성(채우기 → 선 → 라벨 순)
+    base = Image.new("RGBA", (w, h), (8, 16, 28, int(bg_alpha)))
+    fill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    label_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    fdraw = ImageDraw.Draw(fill_layer, "RGBA")
+    ldraw = ImageDraw.Draw(line_layer, "RGBA")
+    tdraw = ImageDraw.Draw(label_layer, "RGBA")
+
+    white = (248, 252, 255, 255)
+    white_soft = (225, 238, 250, 170)
+    grid_col = (190, 220, 245, 32)
+    cyan_line = (125, 220, 255, 255)
+    ice_fill = (120, 200, 245, 44)
+    ice_hatch = (175, 228, 255, 92)
+    rock_fill = (145, 165, 190, 44)
+    rock_hatch = (195, 212, 232, 82)
+    steel_fill = (210, 228, 248, 72)
+    mod_fill = (230, 242, 255, 26)
+    warm_win_fill = (255, 214, 110, 115)
+    warm_win_edge = (255, 228, 145, 245)
+
+    # 단일 크기(>=32px) 폰트 + 동일 박스 모양/색(어두운 남색 바탕 + 2px 흰 테두리)
+    label_font_px = max(32, py(DIAGRAM_LABEL_FONT_SIZE))
+    label_font = _load_pil_font(label_font_px)
+    box_h_px = max(56, py(58))
+    pad_x_px = px(18)
+
+    # 안전영역(위 자막 0~520, 오른쪽 12% >=950, 아래 20% >=1536) 안쪽 도해 캔버스: x=68..912, y=560..1480
+    x0, y0, x1, y1 = 68, 560, 912, 1480
+
+    # 주요 구조 좌표 (1080x1920 기준)
+    deck_x0, deck_x1 = 338, 714
+    deck_top_y, deck_bot_y = 992, 1028
+    mod_x0, mod_y0, mod_x1, mod_y1 = 362, 792, 694, deck_top_y
+    leg_xs = [382, 482, 582, 682]
+    ground_y = 1196
+    bedrock_y = 1244
+    leg_foot_y = 1326
+    bedrock_bot_y = 1460
+    dim_x = 290
+
+    # 라벨 4개 배치(GAP·STEEL LEGS·BEDROCK·ICE CLIFF) — 어떤 선·화살표·구조물도 지나가지 않는 깨끗한 위치
+    label_specs = [
+        ("ICE CLIFF", 742, 680),
+        ("GAP", 180, (deck_bot_y + ground_y) // 2),
+        ("STEEL LEGS", 218, 1298),
+        ("BEDROCK", 564, 1404),
+    ]
+
+    # 4개 라벨의 실제 박스 경계(px) 및 회피 여유 영역을 먼저 계산
+    label_boxes = []
+    padded_exclude_rects = []
+    margin_px = px(12)
+    for text, lx, ly in label_specs:
+        cx, cy = pt(lx, ly)
+        tb = tdraw.textbbox((cx, cy), text, font=label_font, anchor="mm")
+        bw = max(px(124), (tb[2] - tb[0]) + 2 * pad_x_px)
+        half_w = bw // 2
+        half_h = box_h_px // 2
+        rect = (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+        label_boxes.append((text, cx, cy, rect))
+        padded_exclude_rects.append(
+            (rect[0] - margin_px, rect[1] - margin_px, rect[2] + margin_px, rect[3] + margin_px)
+        )
+
+    def _hits_any_label(ax, ay, bx, by):
+        return any(_segment_intersects_rect(ax, ay, bx, by, r) for r in padded_exclude_rects)
+
+    # 배경 격자(라벨 상자 뒤는 통과하지 않게 생략) + 모서리 브래킷
+    for gx in range(x0 + 60, x1, 60):
+        a, b = pt(gx, y0 + 16), pt(gx, y1 - 16)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    for gy in range(y0 + 60, y1, 60):
+        a, b = pt(x0 + 16, gy), pt(x1 - 16, gy)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    bracket = 26
+    for bx, by, dx, dy in (
+        (x0, y0, 1, 1),
+        (x1, y0, -1, 1),
+        (x0, y1, 1, -1),
+        (x1, y1, -1, -1),
+    ):
+        ldraw.line([pt(bx, by), pt(bx + dx * bracket, by)], fill=white_soft, width=max(2, px(3)))
+        ldraw.line([pt(bx, by), pt(bx, by + dy * bracket)], fill=white_soft, width=max(2, px(3)))
+
+    # 1) 오른쪽 얼음 절벽(ICE CLIFF) + 파낸 홈(pocket)
+    ice_poly = [
+        pt(586, 616),
+        pt(654, 602),
+        pt(764, 594),
+        pt(892, 590),
+        pt(892, ground_y),
+        pt(732, ground_y),
+        pt(732, 766),
+        pt(574, 766),
+        pt(562, 694),
+    ]
+    fdraw.polygon(ice_poly, fill=ice_fill)
+    for hx in range(596, 886, 32):
+        a, b = pt(hx, 616), pt(min(888, hx + 22), 758)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=ice_hatch, width=max(1, px(2)))
+    for hy in range(792, ground_y - 6, 36):
+        a, b = pt(740, hy), pt(886, max(774, hy - 42))
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=ice_hatch, width=max(1, px(2)))
+    ldraw.line(ice_poly + [ice_poly[0]], fill=white, width=max(3, px(4)))
+
+    # 2) 지면선(눈/얼음 지표) + 아래 암반층(BEDROCK)
+    snow_pts = [pt(92, ground_y - 4), pt(220, ground_y), pt(348, ground_y), pt(732, ground_y)]
+    ldraw.line(snow_pts, fill=white_soft, width=max(2, px(3)))
+    bedrock_top = [
+        pt(92, bedrock_y),
+        pt(230, bedrock_y - 6),
+        pt(368, bedrock_y + 4),
+        pt(510, bedrock_y - 6),
+        pt(650, bedrock_y + 4),
+        pt(780, bedrock_y - 4),
+        pt(892, bedrock_y),
+    ]
+    bedrock_poly = bedrock_top + [pt(892, bedrock_bot_y), pt(92, bedrock_bot_y)]
+    fdraw.polygon(bedrock_poly, fill=rock_fill)
+    for rx in range(118, 888, 44):
+        a, b = pt(rx, bedrock_y + 8), pt(max(96, rx - 34), bedrock_bot_y - 6)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=rock_hatch, width=max(1, px(2)))
+    ldraw.line(bedrock_top, fill=white, width=max(3, px(4)))
+    ldraw.line([pt(92, bedrock_bot_y), pt(892, bedrock_bot_y)], fill=white_soft, width=max(2, px(2)))
+
+    # 3) 쇠기둥(STEEL LEGS): 바닥판 아래에서 빈 공간을 지나 암반 깊숙이 고정
+    leg_half_w = 10
+    for lx in leg_xs:
+        fdraw.rectangle([pt(lx - leg_half_w, deck_bot_y), pt(lx + leg_half_w, leg_foot_y)], fill=steel_fill)
+        ldraw.rectangle([pt(lx - leg_half_w, deck_bot_y), pt(lx + leg_half_w, leg_foot_y)], outline=white, width=max(2, px(3)))
+        fdraw.rectangle([pt(lx - 20, leg_foot_y - 6), pt(lx + 20, leg_foot_y + 12)], fill=(235, 245, 255, 195))
+        ldraw.rectangle([pt(lx - 20, leg_foot_y - 6), pt(lx + 20, leg_foot_y + 12)], outline=white, width=max(2, px(2)))
+
+    # 4) 바닥판(데크): 쇠기둥 위 수평 구조판 + 트러스 대각선 (글자 라벨 없음)
+    fdraw.rectangle([pt(deck_x0, deck_top_y), pt(deck_x1, deck_bot_y)], fill=steel_fill)
+    for tx in range(deck_x0 + 18, deck_x1 - 24, 36):
+        ldraw.line([pt(tx, deck_top_y), pt(tx + 18, deck_bot_y)], fill=white_soft, width=max(1, px(2)))
+        ldraw.line([pt(tx + 18, deck_bot_y), pt(tx + 36, deck_top_y)], fill=white_soft, width=max(1, px(2)))
+    ldraw.rectangle([pt(deck_x0, deck_top_y), pt(deck_x1, deck_bot_y)], outline=white, width=max(3, px(4)))
+
+    # 5) 기지 모듈: 데크 위 연구동 + 창문 (글자 라벨 없음)
+    fdraw.rectangle([pt(mod_x0, mod_y0), pt(mod_x1, mod_y1)], fill=mod_fill)
+    ldraw.rectangle([pt(mod_x0, mod_y0), pt(mod_x1, mod_y1)], outline=white, width=max(3, px(4)))
+    ldraw.line([pt((mod_x0 + mod_x1) // 2, mod_y0), pt((mod_x0 + mod_x1) // 2, mod_y1)], fill=white_soft, width=max(2, px(2)))
+    ldraw.line([pt(mod_x0 - 10, mod_y0), pt(mod_x1 + 10, mod_y0)], fill=white, width=max(3, px(4)))
+    for wx in (384, 448, 548, 612):
+        fdraw.rectangle([pt(wx, 852), pt(wx + 44, 910)], fill=warm_win_fill)
+        ldraw.rectangle([pt(wx, 852), pt(wx + 44, 910)], outline=warm_win_edge, width=max(2, px(3)))
+
+    # 6) 데크 밑면~지면 사이 세로 브래킷 1개 (GAP 치수 표시, 라벨·화살표와 겹침 없음)
+    gap_y0 = deck_bot_y + 2
+    gap_y1 = ground_y - 2
+    bracket_tick = 18
+    ldraw.line([pt(dim_x, gap_y0), pt(dim_x, gap_y1)], fill=cyan_line, width=max(3, px(4)))
+    ldraw.line([pt(dim_x, gap_y0), pt(dim_x + bracket_tick, gap_y0)], fill=cyan_line, width=max(3, px(4)))
+    ldraw.line([pt(dim_x, gap_y1), pt(dim_x + bracket_tick, gap_y1)], fill=cyan_line, width=max(3, px(4)))
+
+    # 바람 화살표 3줄(글자 없음): 브래킷 오른쪽(x=304)에서 시작해 빈 공간·쇠기둥 사이를 통과
+    arrow_ys = (
+        deck_bot_y + int((ground_y - deck_bot_y) * 0.26),
+        deck_bot_y + int((ground_y - deck_bot_y) * 0.50),
+        deck_bot_y + int((ground_y - deck_bot_y) * 0.74),
+    )
+    for idx_a, ay in enumerate(arrow_ys):
+        ax0 = 316
+        ax1 = 710 if idx_a == 1 else 656
+        ldraw.line([pt(ax0, ay), pt(ax1 - 20, ay)], fill=cyan_line, width=max(3, px(5)))
+        ldraw.polygon(
+            [pt(ax1, ay), pt(ax1 - 26, ay - 12), pt(ax1 - 26, ay + 12)],
+            fill=cyan_line,
+        )
+
+    # STEEL LEGS 라벨 오른쪽 끝에서 가장 가까운 수직 기둥(leg_xs[0]) 외곽까지만 짧은 수평 지시선 연결(관통 없음)
+    legs_rect = label_boxes[2][3]
+    legs_cy = label_boxes[2][2]
+    leg0_left_px = px(leg_xs[0] - leg_half_w)
+    if leg0_left_px > legs_rect[2] + px(6):
+        ldraw.line([(legs_rect[2] + px(2), legs_cy), (leg0_left_px - px(2), legs_cy)], fill=white, width=max(2, px(3)))
+        dot_r = max(3, px(5))
+        ldraw.rectangle(
+            [(leg0_left_px - dot_r, legs_cy - dot_r), (leg0_left_px + dot_r // 2, legs_cy + dot_r)],
+            fill=white,
+        )
+
+    # 7) 최상단 레이어: 통일된 박스 모양·색·단일 글자 크기(>=32px) 라벨 4개만 표시
+    border_w = max(2, px(2))
+    for text, cx, cy, rect in label_boxes:
+        tdraw.rectangle(
+            [(rect[0], rect[1]), (rect[2], rect[3])],
+            fill=LABEL_BOX_FILL_RGBA,
+            outline=LABEL_BOX_BORDER_RGBA,
+            width=border_w,
+        )
+        tdraw.text((cx, cy), text, fill=white, font=label_font, anchor="mm")
+
+    out_img = Image.alpha_composite(
+        Image.alpha_composite(Image.alpha_composite(base, fill_layer), line_layer),
+        label_layer,
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    out_img.save(out_png, format="PNG")
+    return out_png
+
+
 def write_timelapse_ass(
     ass_path,
     narration_tracks,
@@ -451,33 +1375,80 @@ def write_timelapse_ass(
     height=TARGET_HEIGHT,
     max_chars=SUBTITLE_MAX_CHARS,
     font_name=None,
+    subtitle_pos_ratio=None,
+    max_subtitle_chunk_sec=None,
 ):
-    """1080x1920 하단 3분의 1 위(MarginV=640), 굵은 흰 글씨 + 검은 테두리 ASS 자막 파일 생성."""
+    """위쪽 하늘 자리(기본 subtitle_pos_ratio=0.18, 블록 가운데 기준), 1줄 우선·최대 2줄, 굵은 흰 글씨 + 검은 테두리(배경 상자 없음) ASS 자막 생성."""
     font = font_name or default_subtitle_font()
+    ratio = DEFAULT_SUBTITLE_POS_RATIO if subtitle_pos_ratio is None else float(subtitle_pos_ratio)
+    style_bounds = compute_subtitle_block_bounds(
+        width=width,
+        height=height,
+        subtitle_pos_ratio=ratio,
+        line_count=SUBTITLE_MAX_LINES,
+        font_size=SUBTITLE_FONT_SIZE,
+        outline=SUBTITLE_OUTLINE,
+    )
     newline = "\\N"
     events = []
-    for tr in narration_tracks:
+    for t_idx, tr in enumerate(narration_tracks):
         text = str(tr.get("text") or "").strip()
         if not text:
             continue
-        lines = wrap_subtitle_lines(text, max_chars=max_chars)
-        if not lines:
-            continue
-        # 1~3줄 문장은 한 화면에 온전히 보여주고, 4줄 이상 긴 문장만 2줄씩 분할
-        chunks = [lines] if len(lines) <= 3 else [lines[i:i + 2] for i in range(0, len(lines), 2)]
         start = float(tr["start_sec"])
-        end = min(float(tr["window_end_sec"]), float(tr["end_sec"]) + 0.12)
+        win_end = float(tr["window_end_sec"])
+        has_next = t_idx + 1 < len(narration_tracks)
+        next_start = float(narration_tracks[t_idx + 1]["start_sec"]) if has_next else win_end
+        is_beat = "beat_index" in tr
+        if is_beat and has_next and (next_start - float(tr["end_sec"])) <= MAX_BEAT_GAP_SEC + 1e-3:
+            # 비트 단위 컷 전환 시 자막 깜빡임 없이 다음 비트 시작에 맞춰 깔끔하게 교체
+            end = max(start + 0.05, next_start)
+        else:
+            cap = min(win_end, next_start) if has_next else win_end
+            end = min(cap, float(tr["end_sec"]) + 0.12)
         if end <= start + 0.05:
             end = start + 0.05
         dur = end - start
+
+        # E: 2초 넘는 자막만 자연스러운 끊는 곳에서 2개로 분할(내레이션 문장은 그대로 유지)
+        if max_subtitle_chunk_sec is not None and dur > float(max_subtitle_chunk_sec) + 1e-3:
+            phrases = split_subtitle_at_natural_break(
+                text,
+                duration_sec=dur,
+                max_chunk_sec=float(max_subtitle_chunk_sec),
+                max_chars=max_chars,
+            )
+            chunks = []
+            for ph in phrases:
+                ph_lines = wrap_subtitle_lines(ph, max_chars=max_chars)
+                for i in range(0, len(ph_lines), SUBTITLE_MAX_LINES):
+                    chunks.append(ph_lines[i:i + SUBTITLE_MAX_LINES])
+        else:
+            lines = wrap_subtitle_lines(text, max_chars=max_chars)
+            if not lines:
+                continue
+            # 한 줄 우선, 한 화면 최대 2줄까지만 표시(3줄 이상은 2줄씩 분할)
+            chunks = [lines[i:i + SUBTITLE_MAX_LINES] for i in range(0, len(lines), SUBTITLE_MAX_LINES)]
+        if not chunks:
+            continue
+
         total_chars = sum(len("".join(c)) for c in chunks) or 1
         cur_t = start
         for idx, chunk in enumerate(chunks):
             c_dur = dur * (len("".join(chunk)) / total_chars)
             next_t = end if idx == len(chunks) - 1 else min(end, cur_t + c_dur)
+            chunk_bounds = compute_subtitle_block_bounds(
+                width=width,
+                height=height,
+                subtitle_pos_ratio=ratio,
+                line_count=len(chunk),
+                font_size=SUBTITLE_FONT_SIZE,
+                outline=SUBTITLE_OUTLINE,
+            )
+            pos_tag = f"{{\\an5\\pos({chunk_bounds['center_x']},{chunk_bounds['center_y']})}}"
             body = newline.join(ass_escape(line) for line in chunk)
             events.append(
-                f"Dialogue: 0,{ass_time(cur_t)},{ass_time(next_t)},Sub,,0,0,0,,{body}"
+                f"Dialogue: 0,{ass_time(cur_t)},{ass_time(next_t)},Sub,,0,0,0,,{pos_tag}{body}"
             )
             cur_t = next_t
 
@@ -490,7 +1461,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{font},{SUBTITLE_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{SUBTITLE_OUTLINE},{SUBTITLE_SHADOW},2,{SUBTITLE_MARGIN_L},{SUBTITLE_MARGIN_R},{SUBTITLE_MARGIN_V},1
+Style: Sub,{font},{SUBTITLE_FONT_SIZE},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{SUBTITLE_OUTLINE},{SUBTITLE_SHADOW},5,{style_bounds['margin_l']},{style_bounds['margin_r']},{style_bounds['top_y']},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -501,19 +1472,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return ass_path
 
 
-def _synthesize_edge_tts(text, out_mp3, voice):
-    """저장소 기본 무료 음성(edge-tts)으로 영어 MP3 생성."""
+def _synthesize_edge_tts(text, out_mp3, voice, rate=None):
+    """저장소 기본 무료 음성(edge-tts)으로 영어 MP3 생성 (rate 예: '-8%')."""
     edge_bin = shutil.which("edge-tts")
+    norm_rate = normalize_tts_rate(rate) if rate is not None else None
+    rate_args = [f"--rate={norm_rate}"] if norm_rate and norm_rate not in ("+0%", "-0%", "0%") else []
     if edge_bin:
-        cmd = [edge_bin, "--voice", voice, "--text", text, "--write-media", out_mp3]
+        cmd = [edge_bin, "--voice", voice, *rate_args, "--text", text, "--write-media", out_mp3]
     elif importlib.util.find_spec("edge_tts") is not None:
-        cmd = [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text, "--write-media", out_mp3]
+        cmd = [sys.executable, "-m", "edge_tts", "--voice", voice, *rate_args, "--text", text, "--write-media", out_mp3]
     else:
         raise FileNotFoundError("edge-tts가 설치되어 있지 않습니다.")
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if p.returncode != 0 or not os.path.isfile(out_mp3) or os.path.getsize(out_mp3) < 500:
         raise RuntimeError(f"edge-tts 실패: {(p.stderr or p.stdout)[-240:]}")
-    return {"path": out_mp3, "engine": "edge-tts", "voice": voice}
+    return {"path": out_mp3, "engine": "edge-tts", "voice": voice, "rate": norm_rate or DEFAULT_TTS_RATE}
 
 
 def _synthesize_gtts(text, out_mp3):
@@ -568,14 +1541,14 @@ def _synthesize_espeak(text, out_wav):
     return {"path": out_wav, "engine": eng, "voice": f"{eng} (en-us)"}
 
 
-def synthesize_narration_line(text, out_prefix, voice=DEFAULT_TTS_VOICE):
+def synthesize_narration_line(text, out_prefix, voice=DEFAULT_TTS_VOICE, rate=None):
     """무료·키 없는 영어 음성 합성 (edge-tts → gTTS → Windows SAPI → espeak-ng 순)."""
     errors = []
     mp3_path = f"{out_prefix}.mp3"
     wav_path = f"{out_prefix}.wav"
 
     try:
-        return _synthesize_edge_tts(text, mp3_path, voice)
+        return _synthesize_edge_tts(text, mp3_path, voice, rate=rate)
     except Exception as e:  # noqa: BLE001
         errors.append(f"edge-tts: {e}")
 
@@ -806,6 +1779,942 @@ def prepare_narration_tracks(
     return tracks
 
 
+def fit_beat_audio_no_truncate(src_wav, dst_wav, speed=1.0):
+    """비트 음성을 지정 배속(<=1.15배)으로만 조정해 저장(절대 자르지 않음)."""
+    speed = float(speed)
+    if speed <= 1.0 + 1e-4:
+        shutil.copyfile(src_wav, dst_wav)
+    else:
+        ffmpeg_bin = find_ffmpeg()
+        af = f"{atempo_chain(speed)},aresample={TARGET_AUDIO_RATE}"
+        p = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                src_wav,
+                "-af",
+                af,
+                "-ar",
+                str(TARGET_AUDIO_RATE),
+                "-ac",
+                "2",
+                dst_wav,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"비트 음성 속도 맞춤 실패: {p.stderr[-300:]}")
+    measured = probe_audio_duration(dst_wav)
+    return {
+        "path": dst_wav,
+        "speed_factor": round(speed, 4),
+        "duration_sec": round(measured, 3),
+    }
+
+
+def schedule_clip_beats(
+    raw_durations,
+    win_start,
+    win_end,
+    max_speed=MAX_NARRATION_SPEED,
+    max_gap_sec=DEFAULT_BEAT_GAP_MAX_SEC,
+):
+    """한 클립 구간 [win_start, win_end] 안에서 비트들의 배속·공백(<=0.4초)·시각을 계산.
+
+    규칙:
+      - 비트 사이 공백은 항상 max_gap_sec(<=0.4초) 이하
+      - 클립 길이를 넘치면 말 속도만 올림(최대 max_speed=1.15배)
+      - 1.15배로도 넘치면 자르지 않고 overflow=True(실패)로 표시
+    """
+    if not raw_durations:
+        return {
+            "speed_factor": 1.0,
+            "needed_speed": 1.0,
+            "clamped_at_max_speed": False,
+            "overflow": False,
+            "overflow_sec": 0.0,
+            "gap_sec": 0.0,
+            "placements": [],
+        }
+
+    k = len(raw_durations)
+    win_start = float(win_start)
+    win_end = float(win_end)
+    win_len = max(0.1, win_end - win_start)
+    gap_cap = min(float(max_gap_sec), MAX_BEAT_GAP_SEC)
+    min_gap = min(MIN_BEAT_GAP_SEC, gap_cap)
+    edge_pad = min(BEAT_EDGE_PAD_SEC, win_len * 0.02)
+    total_raw = sum(max(0.05, float(d)) for d in raw_durations)
+    max_spd = float(max_speed)
+
+    min_needed_1x = total_raw + max(0, k - 1) * min_gap + 2.0 * edge_pad
+    if min_needed_1x <= win_len + 1e-6:
+        speed = 1.0
+        needed_speed = 1.0
+        overflow = False
+        clamped = False
+        if k > 1:
+            ideal_gap = (win_len - total_raw) / float(k)
+            max_fitting_gap = (win_len - total_raw - 2.0 * edge_pad) / float(k - 1)
+            raw_gap = max(min_gap, min(gap_cap, ideal_gap, max_fitting_gap))
+            gap = math.floor(max(0.0, raw_gap) * 1000.0) / 1000.0
+            gap = min(gap, gap_cap)
+        else:
+            gap = 0.0
+    else:
+        speech_budget = win_len - max(0, k - 1) * min_gap - 2.0 * edge_pad
+        if speech_budget <= 0.05:
+            speech_budget = max(0.05, win_len - max(0, k - 1) * 0.02)
+        needed_speed = total_raw / speech_budget
+        if needed_speed <= max_spd + 1e-6:
+            speed = min(max_spd, needed_speed)
+            overflow = False
+            clamped = False
+            gap = math.floor(min_gap * 1000.0) / 1000.0
+        else:
+            speed = max_spd
+            overflow = True
+            clamped = True
+            gap = math.floor(min_gap * 1000.0) / 1000.0
+
+    fitted_durs = [max(0.05, float(d)) / speed for d in raw_durations]
+    cur = win_start + edge_pad
+    placements = []
+    for idx, dur in enumerate(fitted_durs):
+        st = round(cur, 3)
+        en = round(st + dur, 3)
+        placements.append((st, en))
+        if idx + 1 < k:
+            cur = en + gap
+
+    last_end = placements[-1][1]
+    overflow_sec = round(max(0.0, last_end - win_end), 3) if (overflow or last_end > win_end + 0.015) else 0.0
+    if last_end > win_end + 0.015 and clamped:
+        overflow = True
+
+    return {
+        "speed_factor": round(speed, 4),
+        "needed_speed": round(needed_speed, 4),
+        "clamped_at_max_speed": clamped,
+        "overflow": overflow,
+        "overflow_sec": overflow_sec,
+        "gap_sec": round(gap, 3),
+        "placements": placements,
+    }
+
+
+def _place_measured_clip_beats(
+    measured_durs,
+    win_start,
+    win_end,
+    plan,
+    max_gap_sec=DEFAULT_BEAT_GAP_MAX_SEC,
+):
+    """실측된 fitted WAV 길이로 클립 내 비트 시작·종료 시각을 확정(자르지 않음)."""
+    k = len(measured_durs)
+    win_start = float(win_start)
+    win_end = float(win_end)
+    win_len = max(0.1, win_end - win_start)
+    gap_cap = min(float(max_gap_sec), MAX_BEAT_GAP_SEC)
+    edge_pad = min(BEAT_EDGE_PAD_SEC, win_len * 0.02)
+    total_meas = sum(float(d) for d in measured_durs)
+
+    gap = float(plan["gap_sec"])
+    lead_pad = edge_pad
+    overflow = bool(plan["overflow"])
+
+    if not overflow:
+        used = lead_pad + total_meas + max(0, k - 1) * gap + edge_pad
+        if used > win_len:
+            # FFmpeg atempo 프레임 반올림 오차(수~수십 ms)는 공백·패딩 미세 축소로 흡수
+            if k > 1:
+                slack = win_len - total_meas - 2.0 * edge_pad
+                if slack >= 0.0:
+                    gap = math.floor(min(gap_cap, slack / float(k - 1)) * 1000.0) / 1000.0
+                else:
+                    lead_pad = max(0.0, (win_len - total_meas) * 0.25)
+                    rem = max(0.0, win_len - total_meas - 2.0 * lead_pad)
+                    gap = math.floor(min(gap_cap, rem / float(k - 1)) * 1000.0) / 1000.0
+            else:
+                lead_pad = max(0.0, min(edge_pad, (win_len - total_meas) * 0.5))
+
+    gap = min(gap, gap_cap)
+    cur = win_start + lead_pad
+    placements = []
+    for idx, dur in enumerate(measured_durs):
+        st = round(cur, 3)
+        en = round(st + float(dur), 3)
+        placements.append((st, en))
+        if idx + 1 < k:
+            cur = en + gap
+
+    last_end = placements[-1][1]
+    overflow_sec = round(max(0.0, last_end - win_end), 3)
+    if overflow_sec > 0.02:
+        overflow = True
+
+    return {
+        "placements": placements,
+        "gap_sec": round(gap, 3),
+        "overflow": overflow,
+        "overflow_sec": overflow_sec if overflow else 0.0,
+    }
+
+
+def compute_beat_metrics(tracks, total_duration_sec, resolved_overlays=None):
+    """비트별 음성 길이·공백·무음 합계·배율/기준점/움직임·1.15배 초과 비트를 집계."""
+    total_dur = max(0.0, float(total_duration_sec))
+    rows = []
+    intervals = []
+    intra_gaps = []
+    boundary_gaps = []
+    all_gaps = []
+    overflow_beats = []
+    overflow_clips = set()
+    ov_list = list(resolved_overlays or [])
+
+    prev_end = None
+    prev_clip = None
+    for idx, tr in enumerate(tracks):
+        st = float(tr["start_sec"])
+        en = float(tr["end_sec"])
+        clip = tr.get("clip", tr.get("index", idx))
+        if prev_end is None:
+            gap_before = round(max(0.0, st), 3)
+            gap_type = "start"
+        else:
+            gap_before = round(max(0.0, st - prev_end), 3)
+            gap_type = "intra_clip" if clip == prev_clip else "clip_boundary"
+            all_gaps.append(gap_before)
+            if gap_type == "intra_clip":
+                intra_gaps.append(gap_before)
+            else:
+                boundary_gaps.append(gap_before)
+
+        clamped_st = max(0.0, min(total_dur, st))
+        clamped_en = max(clamped_st, min(total_dur, en))
+        if clamped_en > clamped_st:
+            intervals.append((clamped_st, clamped_en))
+
+        is_overflow = bool(tr.get("overflow"))
+        if is_overflow:
+            overflow_beats.append(
+                {
+                    "beat_index": tr.get("beat_index", idx),
+                    "clip": clip,
+                    "text": tr.get("text", ""),
+                    "raw_duration_sec": tr.get("raw_duration_sec"),
+                    "duration_sec": tr.get("duration_sec"),
+                    "speed_factor": tr.get("speed_factor"),
+                    "needed_speed": tr.get("needed_speed"),
+                    "overflow_sec": tr.get("overflow_sec", 0.0),
+                    "exceeds_window_end": bool(tr.get("exceeds_window_end")),
+                }
+            )
+            overflow_clips.add(clip)
+
+        bi = tr.get("beat_index", idx)
+        mot = tr.get("motion")
+        mot_desc = (
+            f"{mot['type']} ({'+' if mot['type'] == 'push_in' else '-'}{mot['rate_per_sec'] * 100:.0f}%/s)"
+            if mot
+            else None
+        )
+        matched_ov = [
+            ov.get("type") or ov.get("id")
+            for ov in ov_list
+            if ov.get("start_beat") is not None and ov["start_beat"] <= bi <= ov["end_beat"]
+        ]
+
+        rows.append(
+            {
+                "beat_index": bi,
+                "clip": clip,
+                "start_sec": round(st, 3),
+                "end_sec": round(en, 3),
+                "raw_duration_sec": tr.get("raw_duration_sec"),
+                "duration_sec": round(en - st, 3),
+                "speed_factor": tr.get("speed_factor", 1.0),
+                "gap_before_sec": gap_before,
+                "gap_type": gap_type,
+                "punch_scale": tr.get("punch_scale", 1.0),
+                "anchor_y": tr.get("anchor_y"),
+                "motion": mot_desc,
+                "source": tr.get("source"),
+                "overlay": ",".join(matched_ov) if matched_ov else None,
+                "callout": tr.get("callout", {}).get("display_text") if tr.get("callout") else None,
+                "callout_kind": tr.get("callout", {}).get("kind") if tr.get("callout") else None,
+                "overflow": is_overflow,
+                "fit_status": "failed" if is_overflow else "pass",
+                "text": tr.get("text", ""),
+            }
+        )
+        prev_end = en
+        prev_clip = clip
+
+    # 겹치지 않게 합집합 길이 계산 → 전체 영상 대비 무음 합계 산출
+    speech_sec = 0.0
+    if intervals:
+        intervals.sort()
+        merged = [list(intervals[0])]
+        for a, b in intervals[1:]:
+            if a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        speech_sec = sum(b - a for a, b in merged)
+
+    silence_sec = round(max(0.0, total_dur - speech_sec), 3)
+    silence_pct = round((100.0 * silence_sec / total_dur), 1) if total_dur > 0 else 0.0
+    tail_silence = round(max(0.0, total_dur - prev_end), 3) if prev_end is not None else round(total_dur, 3)
+
+    return {
+        "total_duration_sec": round(total_dur, 3),
+        "beat_count": len(rows),
+        "total_speech_sec": round(speech_sec, 3),
+        "total_silence_sec": silence_sec,
+        "silence_ratio_pct": silence_pct,
+        "tail_silence_sec": tail_silence,
+        "max_intra_clip_gap_sec": round(max(intra_gaps), 3) if intra_gaps else 0.0,
+        "max_boundary_gap_sec": round(max(boundary_gaps), 3) if boundary_gaps else 0.0,
+        "max_all_gap_sec": round(max(all_gaps), 3) if all_gaps else 0.0,
+        "intra_gaps_over_0_4s": sum(1 for g in intra_gaps if g > MAX_BEAT_GAP_SEC + 1e-3),
+        "boundary_gaps_over_0_6s": sum(1 for g in boundary_gaps if g > 0.60 + 1e-3),
+        "all_gaps_over_0_4s": sum(1 for g in all_gaps if g > MAX_BEAT_GAP_SEC + 1e-3),
+        "overflow_beat_count": len(overflow_beats),
+        "overflow_clips": sorted(overflow_clips),
+        "overflow_beats": overflow_beats,
+        "fit_status": "failed" if overflow_beats else "pass",
+        "beats": rows,
+    }
+
+
+def format_beat_metrics_markdown(metrics):
+    """비트별 음성 길이·공백·배속·배율·기준점·움직임·라벨 표를 마크다운으로 포맷."""
+    ov_clips = metrics.get("overflow_clips") or []
+    ov_desc = (
+        ", ".join(
+            f"beat {b['beat_index']} (clip {b['clip']}, needed {b.get('needed_speed')}x, +{b.get('overflow_sec')}s)"
+            for b in (metrics.get("overflow_beats") or [])
+        )
+        if ov_clips
+        else "없음 (0개)"
+    )
+    tts_rate = metrics.get("tts_rate")
+    tts_rate_line = (
+        f"- **TTS Rate**: `{tts_rate}` ({tts_rate_to_multiplier(tts_rate):.2f}x)"
+        if tts_rate
+        else "- **TTS Rate**: `+0%` (1.00x)"
+    )
+    lines = [
+        "## Beat Audio & Gap Metrics",
+        "",
+        f"- **Total Duration**: `{metrics.get('total_duration_sec')}s`",
+        f"- **Total Speech / Silence**: `{metrics.get('total_speech_sec')}s` / `{metrics.get('total_silence_sec')}s` ({metrics.get('silence_ratio_pct')}%)",
+        f"- **Tail Silence**: `{metrics.get('tail_silence_sec', 0.0)}s`",
+        tts_rate_line,
+        f"- **Max Intra-clip Gap**: `{metrics.get('max_intra_clip_gap_sec')}s` (over 0.4s: `{metrics.get('intra_gaps_over_0_4s')}`)",
+        f"- **Max Clip-Boundary Gap**: `{metrics.get('max_boundary_gap_sec', 0.0)}s` (over 0.6s: `{metrics.get('boundary_gaps_over_0_6s', 0)}`)",
+        f"- **Max Inter-beat Gap (all)**: `{metrics.get('max_all_gap_sec')}s` (over 0.4s: `{metrics.get('all_gaps_over_0_4s')}`)",
+        f"- **1.15x Overflow Beats**: {ov_desc} (status: `{metrics.get('fit_status')}`)",
+        "",
+        "| Beat | Clip | Start (s) | End (s) | Raw (s) | Fit (s) | Speed | Gap Before (s) | Gap Type | Scale | Anchor Y | Motion | Source/Overlay | Callout | Status | Text |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|---|---|---|---|",
+    ]
+    for row in metrics.get("beats") or []:
+        co = f"{row['callout']} ({row['callout_kind']})" if row.get("callout") else "-"
+        ay = f"{int(round(row['anchor_y'] * 100))}%" if row.get("anchor_y") is not None else "bottom"
+        mot = row.get("motion") or "static"
+        src_parts = [x for x in (row.get("source"), row.get("overlay")) if x]
+        src_ov = " + ".join(src_parts) if src_parts else "-"
+        txt = str(row.get("text") or "").replace("|", "\\|")
+        lines.append(
+            f"| {row['beat_index']} | {row['clip']} | {row['start_sec']:.3f} | {row['end_sec']:.3f} | "
+            f"{row.get('raw_duration_sec', 0.0):.3f} | {row['duration_sec']:.3f} | {row['speed_factor']:.2f}x | "
+            f"{row['gap_before_sec']:.3f} | {row['gap_type']} | {row['punch_scale']:.2f}x | {ay} | {mot} | {src_ov} | {co} | {row['fit_status']} | {txt} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def synthesize_raw_beat_items(norm_beats, work_dir, voice=DEFAULT_TTS_VOICE, tts_fn=None, tts_rate=None):
+    """모든 비트의 음성을 1회 합성·무음 제거·길이 측정해 클립별로 묶어 반환."""
+    by_clip = {}
+    for b in norm_beats:
+        bi = b["beat_index"]
+        raw_prefix = os.path.join(work_dir, f"beat_{bi}_raw")
+        if tts_fn is not None:
+            tts_res = tts_fn(b["text"], raw_prefix, voice)
+        else:
+            tts_res = synthesize_narration_line(b["text"], raw_prefix, voice, rate=tts_rate)
+        trimmed_wav = os.path.join(work_dir, f"beat_{bi}_trim.wav")
+        normalize_and_trim_speech(tts_res["path"], trimmed_wav)
+        raw_dur = probe_audio_duration(trimmed_wav)
+        by_clip.setdefault(b["clip"], []).append(
+            {
+                "beat": b,
+                "trimmed_wav": trimmed_wav,
+                "raw_dur": raw_dur,
+                "engine": tts_res["engine"],
+                "voice": tts_res["voice"],
+            }
+        )
+    return by_clip
+
+
+def compute_tightened_clip_speeds(
+    raw_durations,
+    raw_items_by_clip,
+    base_windows,
+    max_gap_sec=DEFAULT_BEAT_GAP_MAX_SEC,
+    boundary_gap_max_sec=0.60,
+    tail_silence_max_sec=None,
+    max_clip_speed=MAX_CLIP_TIMELAPSE_SPEED,
+):
+    """클립 경계 무음 공백과 끝 꼬리 무음을 설정 상한 이하로 줄이기 위한 클립별 완만한 타임랩스 배속(1.0~max_clip_speed) 계산."""
+    n = len(raw_durations)
+    speeds = [1.0] * n
+    if (not boundary_gap_max_sec and tail_silence_max_sec is None) or not raw_items_by_clip:
+        return speeds
+
+    gap_cap = min(float(max_gap_sec), MAX_BEAT_GAP_SEC)
+    b_cap = float(boundary_gap_max_sec) if boundary_gap_max_sec is not None else 0.60
+    # 다음 클립 시작 패딩(0.05s) + FFmpeg 프레임 반올림 여유(0.04s)를 감안해 클립 끝 꼬리 목표 설정
+    target_tail_mid = max(0.05, b_cap - BEAT_EDGE_PAD_SEC - 0.04)
+    if tail_silence_max_sec is not None:
+        # 끝 프레임 인코딩 패딩(약 0.03~0.05s)을 감안해 설정 상한 이하 보장
+        target_tail_last = max(0.05, float(tail_silence_max_sec) - 0.06)
+    else:
+        target_tail_last = DEFAULT_TAIL_SILENCE_MAX_SEC
+
+    for i in range(n):
+        items = raw_items_by_clip.get(i) or []
+        if not items:
+            continue
+        k = len(items)
+        speech_sum = sum(float(x["raw_dur"]) for x in items)
+        intra_sum = max(0, k - 1) * gap_cap
+        win_len = max(0.1, float(base_windows[i][1]) - float(base_windows[i][0]))
+        tail_pad = target_tail_last if i == n - 1 else target_tail_mid
+        needed_win = BEAT_EDGE_PAD_SEC + speech_sum + intra_sum + tail_pad
+        excess = win_len - needed_win
+        if excess > 0.02:
+            orig_d = float(raw_durations[i])
+            min_d = orig_d / float(max_clip_speed)
+            target_d = max(min_d, orig_d - excess)
+            speeds[i] = round(min(float(max_clip_speed), orig_d / max(0.5, target_d)), 4)
+    return speeds
+
+
+def prepare_beat_tracks(
+    beats,
+    windows,
+    work_dir,
+    voice=DEFAULT_TTS_VOICE,
+    max_speed=MAX_NARRATION_SPEED,
+    max_gap_sec=DEFAULT_BEAT_GAP_MAX_SEC,
+    punch_scale=DEFAULT_PUNCH_SCALE,
+    zoom_tiers=None,
+    anchor_y_tiers=None,
+    tts_fn=None,
+    tts_rate=None,
+    fail_on_overflow=True,
+    raw_items_by_clip=None,
+):
+    """비트 배열을 클립별 구간 안에 순서대로 합성·배치(공백 <=max_gap_sec, 최대 1.15배, 초과 시 자르지 않고 실패)."""
+    if not beats:
+        return []
+    norm_beats = normalize_beats(beats, clip_count=len(windows))
+    framings = assign_beat_framing(
+        norm_beats,
+        punch_scale=punch_scale,
+        zoom_tiers=zoom_tiers,
+        anchor_y_tiers=anchor_y_tiers,
+    )
+    framing_by_idx = {b["beat_index"]: fr for b, fr in zip(norm_beats, framings)}
+
+    if raw_items_by_clip is None:
+        raw_items_by_clip = synthesize_raw_beat_items(
+            norm_beats, work_dir, voice=voice, tts_fn=tts_fn, tts_rate=tts_rate
+        )
+
+    tracks = []
+    for clip_idx, (win_start, win_end) in enumerate(windows):
+        raw_items = raw_items_by_clip.get(clip_idx) or []
+        if not raw_items:
+            continue
+
+        plan = schedule_clip_beats(
+            [x["raw_dur"] for x in raw_items],
+            win_start=win_start,
+            win_end=win_end,
+            max_speed=max_speed,
+            max_gap_sec=max_gap_sec,
+        )
+
+        fitted_items = []
+        for item in raw_items:
+            bi = item["beat"]["beat_index"]
+            fitted_wav = os.path.join(work_dir, f"beat_{bi}_fit.wav")
+            fit = fit_beat_audio_no_truncate(item["trimmed_wav"], fitted_wav, speed=plan["speed_factor"])
+            fitted_items.append((item, fit))
+
+        placed = _place_measured_clip_beats(
+            [fit["duration_sec"] for _, fit in fitted_items],
+            win_start=win_start,
+            win_end=win_end,
+            plan=plan,
+            max_gap_sec=max_gap_sec,
+        )
+
+        clip_overflow = bool(plan["overflow"] or placed["overflow"])
+        clip_overflow_sec = max(float(plan["overflow_sec"]), float(placed["overflow_sec"]))
+
+        for (item, fit), (st, en) in zip(fitted_items, placed["placements"]):
+            b = item["beat"]
+            bi = b["beat_index"]
+            fr = framing_by_idx[bi]
+            callout_copy = dict(b["callout"]) if b["callout"] else None
+            motion_copy = dict(fr["motion"]) if fr.get("motion") else None
+            tracks.append(
+                {
+                    "index": bi,
+                    "beat_index": bi,
+                    "clip": clip_idx,
+                    "text": b["text"],
+                    "callout": callout_copy,
+                    "punch_scale": round(float(fr["scale"]), 4),
+                    "anchor_y": fr["anchor_y"],
+                    "motion": motion_copy,
+                    "source": b.get("source"),
+                    "source_start": b.get("source_start"),
+                    "window_start_sec": round(float(win_start), 3),
+                    "window_end_sec": round(float(win_end), 3),
+                    "start_sec": round(st, 3),
+                    "end_sec": round(en, 3),
+                    "raw_duration_sec": round(item["raw_dur"], 3),
+                    "duration_sec": round(en - st, 3),
+                    "speed_factor": fit["speed_factor"],
+                    "needed_speed": plan["needed_speed"],
+                    "clamped_at_max_speed": bool(plan["clamped_at_max_speed"]),
+                    "truncated": False,
+                    "overflow": clip_overflow,
+                    "exceeds_window_end": bool(en > float(win_end) + 0.015),
+                    "overflow_sec": round(clip_overflow_sec, 3) if clip_overflow else 0.0,
+                    "fit_status": "failed" if clip_overflow else "pass",
+                    "engine": item["engine"],
+                    "voice": item["voice"],
+                    "audio_path": fit["path"],
+                }
+            )
+
+    total_timeline_end = windows[-1][1] if windows else 0.0
+    metrics = compute_beat_metrics(tracks, total_timeline_end)
+    if fail_on_overflow and metrics["overflow_beat_count"] > 0:
+        bad_desc = ", ".join(
+            f"beat {b['beat_index']}(clip {b['clip']}, needed {b['needed_speed']}x, +{b['overflow_sec']}s)"
+            for b in metrics["overflow_beats"]
+        )
+        raise BeatOverflowError(
+            f"비트 내레이션이 최대 배속({max_speed}x)으로도 클립 길이를 넘쳤습니다(자르지 않음): {bad_desc}",
+            overflow_beats=metrics["overflow_beats"],
+            tracks=tracks,
+            metrics=metrics,
+        )
+    return tracks
+
+
+def resolve_overlay_timings(overlays, tracks, expected_dur):
+    """overlays 설정(start_beat~end_beat, duration_sec)을 실제 타임라인 [start_sec, end_sec]로 확정."""
+    if not overlays or not tracks:
+        return []
+    by_bi = {tr.get("beat_index", idx): idx for idx, tr in enumerate(tracks)}
+    resolved = []
+    for ov in overlays:
+        sb = ov["start_beat"]
+        eb = ov["end_beat"]
+        if sb not in by_bi or eb not in by_bi:
+            continue
+        s_idx = by_bi[sb]
+        e_idx = by_bi[eb]
+        start_sec = float(tracks[s_idx]["start_sec"])
+        next_after_end = (
+            float(tracks[e_idx + 1]["start_sec"])
+            if e_idx + 1 < len(tracks)
+            else float(expected_dur)
+        )
+        max_span_end = min(float(expected_dur), next_after_end)
+        end_sec = min(max_span_end, start_sec + float(ov.get("duration_sec", DEFAULT_DIAGRAM_DURATION_SEC)))
+        if end_sec <= start_sec + 0.1:
+            continue
+        resolved.append(
+            {
+                "id": ov["id"],
+                "type": ov["type"],
+                "start_beat": sb,
+                "end_beat": eb,
+                "start_sec": round(start_sec, 3),
+                "end_sec": round(end_sec, 3),
+                "duration_sec": round(end_sec - start_sec, 3),
+                "bg_alpha": ov.get("bg_alpha", DEFAULT_DIAGRAM_BG_ALPHA),
+            }
+        )
+    return resolved
+
+
+def build_alt_source_filters(
+    in_label,
+    out_label,
+    tracks,
+    expected_dur,
+    source_input_map,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+):
+    """beats[].source('clip_N' 또는 'alt_low' 등) + source_start로 해당 비트 화면만 교체하는 FFmpeg 필터 생성."""
+    if not tracks or not source_input_map:
+        return [], in_label
+
+    splices = []
+    running_offsets = {}
+    for idx, tr in enumerate(tracks):
+        src = tr.get("source")
+        if not src:
+            continue
+        default_slot = f"clip_{tr.get('clip')}"
+        explicit_start = tr.get("source_start")
+        if src == default_slot and explicit_start is None:
+            continue
+        if src not in source_input_map:
+            raise ValueError(f"beats[{tr.get('beat_index', idx)}].source={src!r} 입력을 찾지 못했습니다.")
+
+        cut_start = 0.0 if idx == 0 else float(tr["start_sec"])
+        cut_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
+        slot_dur = cut_end - cut_start
+        if slot_dur <= 1e-3:
+            continue
+
+        if explicit_start is not None:
+            src_start = float(explicit_start)
+        elif idx > 0 and tracks[idx - 1].get("source") == src and src in running_offsets:
+            # 연속된 비트가 같은 alt 소스를 쓰면 이어서 재생
+            src_start = running_offsets[src]
+        else:
+            src_start = 0.0
+        running_offsets[src] = round(src_start + slot_dur, 3)
+
+        splices.append(
+            {
+                "idx": idx,
+                "source": src,
+                "in_idx": source_input_map[src],
+                "cut_start": cut_start,
+                "cut_end": cut_end,
+                "slot_dur": slot_dur,
+                "src_start": src_start,
+            }
+        )
+
+    if not splices:
+        return [], in_label
+
+    # 동일 입력을 여러 비트에서 재사용할 경우 split으로 안전 분기
+    usage_counts = {}
+    for sp in splices:
+        usage_counts[sp["in_idx"]] = usage_counts.get(sp["in_idx"], 0) + 1
+
+    parts = []
+    split_cursors = {}
+    for in_idx, cnt in sorted(usage_counts.items()):
+        if cnt > 1:
+            pads = "".join(f"[valt_in_{in_idx}_{k}]" for k in range(cnt))
+            parts.append(f"[{in_idx}:v]split={cnt}{pads}")
+            split_cursors[in_idx] = 0
+
+    w = int(width)
+    h = int(height)
+    cur_v = in_label
+    for k, sp in enumerate(splices):
+        in_idx = sp["in_idx"]
+        if usage_counts[in_idx] > 1:
+            c = split_cursors[in_idx]
+            split_cursors[in_idx] = c + 1
+            src_pad = f"[valt_in_{in_idx}_{c}]"
+        else:
+            src_pad = f"[{in_idx}:v]"
+
+        seg_lbl = f"valt_seg_{k}"
+        next_v = out_label if k == len(splices) - 1 else f"valt_ov_{k}"
+        src_end = sp["src_start"] + sp["slot_dur"]
+        parts.append(
+            f"{src_pad}scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={w}:{h},setsar=1,fps={TARGET_FPS},format=yuv420p,"
+            f"trim=start={sp['src_start']:.3f}:end={src_end:.3f},setpts=PTS-STARTPTS,"
+            f"tpad=stop_mode=clone:stop_duration={sp['slot_dur']:.3f},"
+            f"trim=duration={sp['slot_dur']:.3f},setpts=PTS+{sp['cut_start']:.3f}/TB[{seg_lbl}]"
+        )
+        parts.append(
+            f"[{cur_v}][{seg_lbl}]overlay=0:0:eof_action=pass:"
+            f"enable='gte(t,{sp['cut_start']:.3f})*lt(t,{sp['cut_end']:.3f})',format=yuv420p[{next_v}]"
+        )
+        cur_v = next_v
+
+    return parts, cur_v
+
+
+def build_punch_cut_filters(
+    in_label,
+    out_label,
+    tracks,
+    expected_dur,
+    punch_scale=DEFAULT_PUNCH_SCALE,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+):
+    """비트별 3단계 확대(1.00/1.18/1.30 + 기준점 50/58/66%) 하드컷 + 사건 비트 느린 당기기/물러나기 FFmpeg 필터 생성.
+
+    레거시 2단계 모드(anchor_y=None, motion=None)는 기존 가운데 아래쪽 기준 1.0 ↔ punch_scale 필터를 그대로 유지.
+    """
+    if not tracks:
+        return [], in_label
+
+    w = int(width)
+    h = int(height)
+
+    # 레거시 2단계 하위 호환: anchor_y와 motion이 모두 없는 경우
+    is_legacy = all(tr.get("anchor_y") is None and not tr.get("motion") for tr in tracks)
+    if is_legacy:
+        scale_val = float(punch_scale)
+        if scale_val <= 1.0 + 1e-4:
+            return [], in_label
+        intervals = []
+        for idx, tr in enumerate(tracks):
+            if float(tr.get("punch_scale", 1.0)) <= 1.0 + 1e-4:
+                continue
+            cut_start = 0.0 if idx == 0 else float(tr["start_sec"])
+            cut_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
+            if cut_end > cut_start + 1e-3:
+                intervals.append((cut_start, cut_end))
+        if not intervals:
+            return [], in_label
+        sw = max(w, int(round(w * scale_val / 2.0)) * 2)
+        sh = max(h, int(round(h * scale_val / 2.0)) * 2)
+        enable_expr = "+".join(f"gte(t,{s:.3f})*lt(t,{e:.3f})" for s, e in intervals)
+        parts = [
+            f"[{in_label}]split=2[v1x][vzoom_in]",
+            # 가운데 아래쪽(bottom-center) 기준 크롭: 가로 중앙, 세로 바닥 고정 → 삼각대 고정 느낌 유지, 줌/흔들림 없음
+            f"[vzoom_in]scale={sw}:{sh}:flags=lanczos,crop={w}:{h}:(iw-{w})/2:ih-{h}[vzoom]",
+            f"[v1x][vzoom]overlay=0:0:shortest=1:enable='{enable_expr}',format=yuv420p[{out_label}]",
+        ]
+        return parts, out_label
+
+    # v2 3단계 확대 + 기준점(anchor_y) + 사건 비트 느린 당기기/물러나기(motion)
+    # 단일 패스 선형 필터(split/overlay 데드락 없음, zoompan 없음, 프레임당 1회 lanczos 스케일)
+    delta_terms = []
+    anchor_terms = []
+    has_effect = False
+
+    valid_slots = []
+    for idx, tr in enumerate(tracks):
+        cut_start = 0.0 if idx == 0 else float(tr["start_sec"])
+        cut_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
+        if cut_end <= cut_start + 1e-3:
+            continue
+        valid_slots.append((idx, tr, cut_start, cut_end))
+
+    for slot_pos, (_, tr, cut_start, cut_end) in enumerate(valid_slots):
+        is_last = slot_pos == len(valid_slots) - 1
+        gate = f"gte(t,{cut_start:.3f})" if is_last else f"gte(t,{cut_start:.3f})*lt(t,{cut_end:.3f})"
+        sc = min(MAX_PUNCH_SCALE, max(1.0, float(tr.get("punch_scale", 1.0))))
+        ay = float(tr["anchor_y"]) if tr.get("anchor_y") is not None else 0.50
+        mot = tr.get("motion")
+        max_delta = round(MAX_PUNCH_SCALE - 1.0, 4)
+        base_delta = round(sc - 1.0, 4)
+
+        if mot and mot.get("type") in ("push_in", "pull_out"):
+            has_effect = True
+            rate = float(mot.get("rate_per_sec", 0.06 if mot["type"] == "push_in" else 0.03))
+            sign = "+" if mot["type"] == "push_in" else "-"
+            d_expr = f"min({max_delta:.4f},max(0.0000,{base_delta:.4f}{sign}{rate:.4f}*(t-{cut_start:.3f})))"
+            delta_terms.append(f"{d_expr}*{gate}")
+            anchor_terms.append(f"{ay:.4f}*{gate}")
+        elif sc > 1.0 + 1e-4:
+            has_effect = True
+            delta_terms.append(f"{base_delta:.4f}*{gate}")
+            anchor_terms.append(f"{ay:.4f}*{gate}")
+
+    if not has_effect:
+        return [], in_label
+
+    scale_expr = f"1.0000+{'+'.join(delta_terms)}"
+    w_expr = f"max({w},trunc({w}*({scale_expr})/2)*2)"
+    h_expr = f"max({h},trunc({h}*({scale_expr})/2)*2)"
+    ay_expr = "+".join(anchor_terms) if anchor_terms else "0.5000"
+    parts = [
+        f"[{in_label}]scale=w='{w_expr}':h='{h_expr}':eval=frame:flags=lanczos,"
+        f"crop={w}:{h}:'(iw-{w})/2':'(ih-{h})*({ay_expr})',format=yuv420p[{out_label}]"
+    ]
+    return parts, out_label
+
+
+def build_callout_filters(
+    tracks,
+    expected_dur,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    fontfile=None,
+    resolved_overlays=None,
+):
+    """비트별 callout(위쪽 하늘 자리 25~32% 흰 대문자 + 가리키는 곳까지 아래로 가는 얇은 선/화살표) 필터 목록 생성."""
+    if not tracks:
+        return []
+
+    w = int(width)
+    h = int(height)
+    top_safe_px = int(math.ceil(h * TOP_SAFE_RATIO))
+    bottom_safe_px = int(math.floor(h * (1.0 - BOTTOM_SAFE_RATIO)))
+    right_safe_px = int(math.floor(w * (1.0 - RIGHT_SAFE_RATIO)))
+
+    resolved_fontfile = fontfile if fontfile is not None else find_callout_fontfile()
+    if resolved_fontfile:
+        font_spec = f"fontfile='{escape_ffmpeg_filter_path(resolved_fontfile)}'"
+    else:
+        font_spec = f"font='{escape_ffmpeg_drawtext(default_subtitle_font())}'"
+
+    ov_end_by_beat = {}
+    for ov in resolved_overlays or []:
+        sb = ov.get("start_beat")
+        eb = ov.get("end_beat")
+        if sb is not None and eb is not None:
+            for bi in range(sb, eb + 1):
+                ov_end_by_beat[bi] = max(ov_end_by_beat.get(bi, 0.0), float(ov["end_sec"]))
+
+    filters = []
+    for idx, tr in enumerate(tracks):
+        co = tr.get("callout")
+        if not co:
+            continue
+        c_start = float(tr["start_sec"])
+        beat_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
+        bi = tr.get("beat_index", idx)
+        if bi in ov_end_by_beat:
+            # 도해 위 라벨(예: clip_3 [1] GAP)은 도해가 이어지는 범위 안에서 duration_sec(1.5~2.5초)을 온전히 표시
+            beat_end = max(beat_end, ov_end_by_beat[bi])
+        beat_span = max(0.3, beat_end - c_start)
+        c_dur = min(float(co.get("duration_sec", DEFAULT_CALLOUT_DURATION_SEC)), beat_span)
+        c_end = round(c_start + c_dur, 3)
+        if c_end <= c_start + 0.05:
+            continue
+
+        display_text = str(co.get("display_text") or co.get("text") or "").strip().upper()
+        if not display_text:
+            continue
+        kind = str(co.get("kind") or "label").strip().lower()
+        direction = str(co.get("direction") or "down").strip().lower()
+        x_ratio = float(co.get("x_ratio", DEFAULT_CALLOUT_X_RATIO))
+        y_ratio = float(co.get("y_ratio", DEFAULT_CALLOUT_Y_RATIO))
+        target_y_ratio = co.get("target_y_ratio")
+
+        est_w = max(144, min(int(w * 0.72), int(round(len(display_text) * CALLOUT_FONT_SIZE * 0.72)) + 48))
+        left_min = 44 + est_w // 2
+        right_max = max(left_min, right_safe_px - 10 - est_w // 2)
+        cx = int(round(w * x_ratio))
+        cx = max(left_min, min(right_max, cx))
+        cy = int(round(h * y_ratio))
+        cy = max(top_safe_px + 12, min(bottom_safe_px - CALLOUT_FONT_SIZE - 40, cy))
+
+        enable = f"between(t,{c_start:.3f},{c_end:.3f})"
+        box_w = max(136, min(est_w, right_safe_px - 60))
+        box_x = max(36, min(right_safe_px - box_w - 10, cx - box_w // 2))
+        box_y = max(top_safe_px + 4, cy - 12)
+        box_h = CALLOUT_FONT_SIZE + 22
+        line_y = box_y + box_h
+
+        default_target_ratio = max(y_ratio + 0.16, DEFAULT_CALLOUT_TARGET_Y_RATIO)
+        eff_target_ratio = float(target_y_ratio) if target_y_ratio is not None else default_target_ratio
+        target_y = min(bottom_safe_px - 24, max(line_y + 44, int(round(h * eff_target_ratio))))
+
+        # 1) 통일된 라벨 박스(어두운 남색 바탕 + 2px 흰 테두리, 도해 라벨과 동일 스타일)
+        filters.append(
+            f"drawbox=x={box_x}:y={box_y}:w={box_w}:h={box_h}:color={LABEL_BOX_FILL_FFMPEG}:t=fill:enable='{enable}'"
+        )
+        filters.append(
+            f"drawbox=x={box_x}:y={box_y}:w={box_w}:h={box_h}:color={LABEL_BOX_BORDER_FFMPEG}:t=2:enable='{enable}'"
+        )
+        # 2) 위쪽 하늘 자리 흰 대문자 라벨 텍스트 (오른쪽 12%·아래 20%·위 8% 회피)
+        filters.append(
+            f"drawtext={font_spec}:text='{escape_ffmpeg_drawtext(display_text)}':"
+            f"fontcolor=white:fontsize={CALLOUT_FONT_SIZE}:borderw=0:box=0:"
+            f"x={cx}-text_w/2:y={cy}:enable='{enable}'"
+        )
+
+        # 3) 종류별 지시선/화살표 (글자 상자는 하늘에 두고 얇은 선만 아래 대상까지 내림)
+        if kind == "label":
+            stem_h = max(24, target_y - line_y)
+            filters.append(
+                f"drawbox=x={cx - 1}:y={line_y}:w=3:h={stem_h}:color=white@0.95:t=fill:enable='{enable}'"
+            )
+            filters.append(
+                f"drawbox=x={cx - 5}:y={line_y + stem_h - 5}:w=11:h=11:color=white@0.98:t=fill:enable='{enable}'"
+            )
+        elif kind == "arrow":
+            if direction == "up":
+                y_top = max(top_safe_px + 8, cy - 82)
+                filters.append(
+                    f"drawbox=x={cx - 1}:y={y_top + 12}:w=3:h={max(20, cy - y_top - 22)}:color=white@0.95:t=fill:enable='{enable}'"
+                )
+                for step, bw in enumerate((3, 9, 15, 21)):
+                    filters.append(
+                        f"drawbox=x={cx - bw // 2}:y={y_top + step * 3}:w={bw}:h=3:color=white@0.95:t=fill:enable='{enable}'"
+                    )
+            elif direction == "right":
+                stem_h = max(24, target_y - (line_y + 3))
+                filters.append(
+                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.90:t=fill:enable='{enable}'"
+                )
+                arrow_y = line_y + 3 + stem_h
+                max_arrow_len = max(48, right_safe_px - 24 - cx)
+                arrow_len = min(96, max_arrow_len)
+                filters.append(
+                    f"drawbox=x={cx - 1}:y={arrow_y}:w={arrow_len}:h=3:color=white@0.95:t=fill:enable='{enable}'"
+                )
+                for step, bh in enumerate((21, 15, 9, 3)):
+                    filters.append(
+                        f"drawbox=x={cx - 1 + arrow_len + step * 3}:y={arrow_y + 1 - bh // 2}:w=3:h={bh}:color=white@0.95:t=fill:enable='{enable}'"
+                    )
+            elif direction == "left":
+                stem_h = max(24, target_y - (line_y + 3))
+                filters.append(
+                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.90:t=fill:enable='{enable}'"
+                )
+                arrow_y = line_y + 3 + stem_h
+                arrow_len = min(96, max(48, cx - 44))
+                x_l = max(28, cx - arrow_len - 12)
+                filters.append(
+                    f"drawbox=x={x_l + 12}:y={arrow_y}:w={arrow_len}:h=3:color=white@0.95:t=fill:enable='{enable}'"
+                )
+                for step, bh in enumerate((3, 9, 15, 21)):
+                    filters.append(
+                        f"drawbox=x={x_l + step * 3}:y={arrow_y + 1 - bh // 2}:w=3:h={bh}:color=white@0.95:t=fill:enable='{enable}'"
+                    )
+            else:
+                # default: down
+                stem_h = max(36, target_y - (line_y + 3))
+                filters.append(
+                    f"drawbox=x={cx - 1}:y={line_y + 3}:w=3:h={stem_h}:color=white@0.95:t=fill:enable='{enable}'"
+                )
+                y_tip = line_y + 3 + stem_h
+                for step, bw in enumerate((21, 15, 9, 3)):
+                    filters.append(
+                        f"drawbox=x={cx - bw // 2}:y={y_tip - 9 + step * 3}:w={bw}:h=3:color=white@0.95:t=fill:enable='{enable}'"
+                    )
+    return filters
+
+
 def build_ducking_expression(intervals, duck_db=DEFAULT_DUCK_DB, ramp_sec=DUCK_RAMP_SEC):
     """내레이션 구간 동안 Veo 현장 소리를 duck_db(-12dB 안팎)로 부드럽게 낮추는 FFmpeg volume 표현식 생성."""
     clean = sorted((float(a), float(b)) for a, b in intervals if float(b) > float(a))
@@ -848,17 +2757,26 @@ def build_filter_complex(
     narration_tracks=None,
     ass_path=None,
     duck_db=DEFAULT_DUCK_DB,
+    punch_scale=1.0,
     width=TARGET_WIDTH,
     height=TARGET_HEIGHT,
+    clip_speeds=None,
+    extra_sources=None,
+    overlay_inputs=None,
 ):
-    """7개 클립 합치기 + 루프 전환 + 60초 이하 속도 맞춤 + (선택) 내레이션 덕킹·자막 FFmpeg filter_complex 생성."""
+    """7개 클립 합치기 + 루프 전환 + 60초 이하 속도 맞춤 + (선택) 비트 화면 교체·3단계 확대/움직임·단면 도해·라벨·덕킹·자막 FFmpeg filter_complex 생성."""
     if not infos:
         raise ValueError("합칠 클립 정보가 비어 있습니다.")
     n = len(infos)
-    durations = [float(x["duration"]) for x in infos]
-    min_dur = min(durations)
-    if min_dur <= 0:
+    raw_durations = [float(x["duration"]) for x in infos]
+    if min(raw_durations) <= 0:
         raise ValueError("길이가 0 이하인 클립이 있습니다.")
+
+    speeds = [float(s) for s in clip_speeds] if clip_speeds is not None else [1.0] * n
+    if len(speeds) != n:
+        raise ValueError(f"clip_speeds 길이({len(speeds)})는 클립 수({n})와 같아야 합니다.")
+    durations = [raw_durations[i] / max(0.5, speeds[i]) for i in range(n)]
+    min_dur = min(durations)
 
     # 이음새 크로스페이드(0~0.2초). 아주 짧은 테스트 클립에서도 안전하게 40% 이내로 제한
     cf = min(float(crossfade_sec), MAX_CROSSFADE_SEC, min_dur * 0.4)
@@ -867,23 +2785,42 @@ def build_filter_complex(
     parts = []
     for i, info in enumerate(infos):
         d = durations[i]
+        cs = speeds[i]
         # 1080x1920(9:16) 정규화, 30fps + 공통 타임베이스로 xfade 호환성 확보
-        parts.append(
-            f"[{i}:v]scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={int(width)}:{int(height)},setsar=1,fps={TARGET_FPS},"
-            f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
-        )
-        if info.get("has_audio"):
+        if cs > 1.0 + 1e-4:
             parts.append(
-                f"[{i}:a]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
-                f"aresample={TARGET_AUDIO_RATE}:async=1,apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                f"[{i}:v]scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={int(width)}:{int(height)},setsar=1,setpts=(PTS-STARTPTS)/{cs:.6f},fps={TARGET_FPS},"
+                f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
             )
+            if info.get("has_audio"):
+                parts.append(
+                    f"[{i}:a]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+                    f"aresample={TARGET_AUDIO_RATE}:async=1,{atempo_chain(cs)},apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                )
+            else:
+                parts.append(
+                    f"anullsrc=r={TARGET_AUDIO_RATE}:cl=stereo,"
+                    f"aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+                    f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                )
         else:
             parts.append(
-                f"anullsrc=r={TARGET_AUDIO_RATE}:cl=stereo,"
-                f"aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
-                f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                f"[{i}:v]scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={int(width)}:{int(height)},setsar=1,fps={TARGET_FPS},"
+                f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
             )
+            if info.get("has_audio"):
+                parts.append(
+                    f"[{i}:a]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+                    f"aresample={TARGET_AUDIO_RATE}:async=1,apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                )
+            else:
+                parts.append(
+                    f"anullsrc=r={TARGET_AUDIO_RATE}:cl=stereo,"
+                    f"aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+                    f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                )
 
     # 1) 순서대로 이어 붙이기 (하드컷 또는 0.2초 이내 짧은 크로스페이드)
     if n == 1:
@@ -938,37 +2875,135 @@ def build_filter_complex(
             effective_loop_mode = "fade"
 
     # 3) 총 길이 60초 이하로 속도 맞추기 (60초 이하면 배속 1.0 유지)
-    has_narration = bool(narration_tracks)
+    tracks_list = list(narration_tracks or [])
+    extra_list = list(extra_sources or [])
+    ov_list = list(overlay_inputs or [])
+    has_narration = bool(tracks_list)
     has_subtitles = bool(ass_path)
-    v_stage = "vpre" if has_subtitles else "vout"
-    a_stage = "abg" if has_narration else "aout"
     if looped_dur > max_duration_sec:
         target_dur = max(1.0, max_duration_sec - SPEEDUP_SAFETY_MARGIN_SEC)
         speed = looped_dur / target_dur
-        parts.append(f"[{cur_v}]setpts=PTS/{speed:.6f},fps={TARGET_FPS},format=yuv420p[{v_stage}]")
-        parts.append(f"[{cur_a}]{atempo_chain(speed)},aresample={TARGET_AUDIO_RATE}[{a_stage}]")
         expected_dur = target_dur
     else:
         speed = 1.0
+        expected_dur = looped_dur
+
+    # 입력 인덱스 매핑: [0..n-1] 기본 클립, [n..n+m-1] 내레이션 음성, [n+m..n+m+e-1] 대체 클립, [n+m+e..] 도해 PNG
+    m = len(tracks_list)
+    source_input_map = {f"clip_{i}": i for i in range(n)}
+    for e_idx, es in enumerate(extra_list):
+        source_input_map[es["name"]] = n + m + e_idx
+    ov_input_base = n + m + len(extra_list)
+
+    alt_probe, _ = build_alt_source_filters(
+        "vbase",
+        "valt",
+        tracks_list,
+        expected_dur=expected_dur,
+        source_input_map=source_input_map,
+        width=width,
+        height=height,
+    )
+    punch_parts, _ = build_punch_cut_filters(
+        "vbase",
+        "vpunch",
+        tracks_list,
+        expected_dur=expected_dur,
+        punch_scale=punch_scale,
+        width=width,
+        height=height,
+    )
+    callout_filters = build_callout_filters(
+        tracks_list,
+        expected_dur=expected_dur,
+        width=width,
+        height=height,
+        resolved_overlays=ov_list,
+    )
+    has_alt_sources = bool(alt_probe)
+    has_punch = bool(punch_parts)
+    has_overlays = bool(ov_list)
+    has_callouts = bool(callout_filters)
+    needs_video_post = has_alt_sources or has_punch or has_overlays or has_callouts or has_subtitles
+
+    v_stage = "vbase" if needs_video_post else "vout"
+    a_stage = "abg" if has_narration else "aout"
+    if speed > 1.0 + 1e-6:
+        parts.append(f"[{cur_v}]setpts=PTS/{speed:.6f},fps={TARGET_FPS},format=yuv420p[{v_stage}]")
+        parts.append(f"[{cur_a}]{atempo_chain(speed)},aresample={TARGET_AUDIO_RATE}[{a_stage}]")
+    else:
         parts.append(f"[{cur_v}]format=yuv420p[{v_stage}]")
         parts.append(f"[{cur_a}]aresample={TARGET_AUDIO_RATE}[{a_stage}]")
-        expected_dur = looped_dur
+
+    v_cur = v_stage
+
+    # 3a) 선택: 비트별 대체 클립 끼워 넣기 (beats[].source + source_start, 총 길이·오디오 유지)
+    if has_alt_sources:
+        next_v = "valt" if (has_punch or has_overlays or has_callouts or has_subtitles) else "vout"
+        alt_final, v_cur = build_alt_source_filters(
+            v_cur,
+            next_v,
+            tracks_list,
+            expected_dur=expected_dur,
+            source_input_map=source_input_map,
+            width=width,
+            height=height,
+        )
+        parts.extend(alt_final)
+
+    # 3b) 선택: 비트별 3단계 확대(1.00/1.18/1.30 + 기준점 50/58/66%) + 사건 비트 느린 당기기/물러나기
+    if has_punch:
+        next_v = "vpunch" if (has_overlays or has_callouts or has_subtitles) else "vout"
+        punch_parts_final, v_cur = build_punch_cut_filters(
+            v_cur,
+            next_v,
+            tracks_list,
+            expected_dur=expected_dur,
+            punch_scale=punch_scale,
+            width=width,
+            height=height,
+        )
+        parts.extend(punch_parts_final)
+
+    # 3c) 선택: 코드 생성 9:16 단면 도해 오버레이 (clip_3 [1]~[2], 약 3초)
+    if has_overlays:
+        for k, ov in enumerate(ov_list):
+            ov_in = ov_input_base + k
+            is_last_ov = k == len(ov_list) - 1
+            next_v = (
+                ("vdiag" if (has_callouts or has_subtitles) else "vout")
+                if is_last_ov
+                else f"vdiag_{k}"
+            )
+            ov_s = float(ov["start_sec"])
+            ov_e = float(ov["end_sec"])
+            parts.append(f"[{ov_in}:v]scale={int(width)}:{int(height)},format=rgba[vov_{k}]")
+            parts.append(
+                f"[{v_cur}][vov_{k}]overlay=0:0:enable='between(t,{ov_s:.3f},{ov_e:.3f})',format=yuv420p[{next_v}]"
+            )
+            v_cur = next_v
+
+    # 3d) 선택: 비트 화면 라벨/화살표(callout, 도해 위 + 하늘 자리)
+    if has_callouts:
+        next_v = "vcall" if has_subtitles else "vout"
+        parts.append(f"[{v_cur}]{','.join(callout_filters)},format=yuv420p[{next_v}]")
+        v_cur = next_v
 
     # 4) 선택: 화면 자막(ASS) 합성
     if has_subtitles:
         escaped_ass = escape_ffmpeg_filter_path(ass_path)
-        parts.append(f"[vpre]subtitles=filename='{escaped_ass}',format=yuv420p[vout]")
+        parts.append(f"[{v_cur}]subtitles=filename='{escaped_ass}',format=yuv420p[vout]")
 
     # 5) 선택: 영어 내레이션 믹싱 + Veo 현장 소리 덕킹(-12dB 안팎)
     duck_expr = None
     if has_narration:
         duck_expr = build_ducking_expression(
-            [(tr["start_sec"], tr["end_sec"]) for tr in narration_tracks],
+            [(tr["start_sec"], tr["end_sec"]) for tr in tracks_list],
             duck_db=duck_db,
         )
         parts.append(f"[abg]volume='{duck_expr}':eval=frame[abg_ducked]")
         narr_labels = []
-        for k, tr in enumerate(narration_tracks):
+        for k, tr in enumerate(tracks_list):
             in_idx = n + k
             delay_ms = max(0, int(round(float(tr["start_sec"]) * 1000)))
             lbl = f"narr{k}"
@@ -1003,9 +3038,14 @@ def build_filter_complex(
         "loop_mode": effective_loop_mode,
         "stitched_duration_sec": round(stitched_dur, 3),
         "speed_factor": round(speed, 4),
+        "clip_speeds": [round(s, 4) for s in speeds],
         "expected_duration_sec": round(expected_dur, 3),
         "segment_windows": segment_windows,
         "duck_expression": duck_expr,
+        "has_alt_sources": has_alt_sources,
+        "has_punch_cuts": has_punch,
+        "overlay_count": len(ov_list),
+        "callout_count": sum(1 for tr in tracks_list if tr.get("callout")),
     }
 
 
@@ -1063,20 +3103,40 @@ def merge_clips(
     loop_mode="crossfade",
     max_duration_sec=MAX_DURATION_SEC,
     narration=None,
+    beats=None,
+    overlays=None,
     voice=DEFAULT_TTS_VOICE,
+    tts_rate=None,
     duck_db=DEFAULT_DUCK_DB,
     max_narration_speed=MAX_NARRATION_SPEED,
     subtitle_max_chars=SUBTITLE_MAX_CHARS,
+    subtitle_pos_ratio=None,
+    subtitle_max_chunk_sec=None,
+    punch_scale=DEFAULT_PUNCH_SCALE,
+    zoom_tiers=None,
+    anchor_y_tiers=None,
+    beat_gap_max_sec=DEFAULT_BEAT_GAP_MAX_SEC,
+    clip_boundary_gap_max_sec=None,
+    tail_silence_max_sec=None,
+    extra_sources=None,
+    fail_on_beat_overflow=True,
     tts_fn=None,
     preview_dir=None,
 ):
-    """7개 클립을 합쳐 1080x1920 루프 쇼츠(+선택 내레이션·자막) MP4 파일로 저장하고 결과 메타정보를 반환."""
+    """7개 클립을 합쳐 1080x1920 루프 쇼츠(+선택 비트/레거시 내레이션·자막·3단계 확대·단면 도해·라벨) MP4 파일로 저장."""
     infos = [probe_media(p) for p in clips]
+    norm_beats = normalize_beats(beats, clip_count=len(clips)) if beats else []
+    norm_overlays = normalize_overlays(overlays, beat_count=len(norm_beats)) if overlays else []
     narration_lines = normalize_narration(narration)
-    if narration_lines and len(narration_lines) != len(clips):
+    use_beats = bool(norm_beats)
+    if not use_beats and narration_lines and len(narration_lines) != len(clips):
         raise ValueError(
             f"narration 항목 수({len(narration_lines)})는 클립 수({len(clips)})와 같아야 합니다."
         )
+
+    extra_src_list = list(extra_sources or [])
+    for es in extra_src_list:
+        probe_media(es["path"])
 
     base_plan = build_filter_complex(
         infos,
@@ -1090,24 +3150,92 @@ def merge_clips(
     with tempfile.TemporaryDirectory(prefix="timelapse_narr_") as work_dir:
         narration_tracks = []
         ass_path = None
-        if any(line.strip() for line in narration_lines):
+        resolved_overlays = []
+        clip_speeds = [1.0] * len(clips)
+        effective_punch_scale = float(punch_scale) if use_beats else 1.0
+        effective_sub_ratio = (
+            float(subtitle_pos_ratio)
+            if subtitle_pos_ratio is not None
+            else DEFAULT_SUBTITLE_POS_RATIO
+        )
+        active_windows = base_plan["segment_windows"]
+        active_expected_dur = base_plan["expected_duration_sec"]
+
+        if use_beats:
+            raw_items_by_clip = synthesize_raw_beat_items(
+                norm_beats, work_dir, voice=voice, tts_fn=tts_fn, tts_rate=tts_rate
+            )
+            if clip_boundary_gap_max_sec is not None or tail_silence_max_sec is not None:
+                clip_speeds = compute_tightened_clip_speeds(
+                    [float(x["duration"]) for x in infos],
+                    raw_items_by_clip=raw_items_by_clip,
+                    base_windows=base_plan["segment_windows"],
+                    max_gap_sec=beat_gap_max_sec,
+                    boundary_gap_max_sec=clip_boundary_gap_max_sec,
+                    tail_silence_max_sec=tail_silence_max_sec,
+                )
+                tightened_plan = build_filter_complex(
+                    infos,
+                    crossfade_sec=crossfade_sec,
+                    loop=loop,
+                    loop_fade_sec=loop_fade_sec,
+                    loop_mode=loop_mode,
+                    max_duration_sec=max_duration_sec,
+                    clip_speeds=clip_speeds,
+                )
+                active_windows = tightened_plan["segment_windows"]
+                active_expected_dur = tightened_plan["expected_duration_sec"]
+
+            narration_tracks = prepare_beat_tracks(
+                norm_beats,
+                active_windows,
+                work_dir=work_dir,
+                voice=voice,
+                max_speed=max_narration_speed,
+                max_gap_sec=beat_gap_max_sec,
+                punch_scale=effective_punch_scale,
+                zoom_tiers=zoom_tiers,
+                anchor_y_tiers=anchor_y_tiers,
+                tts_fn=tts_fn,
+                tts_rate=tts_rate,
+                fail_on_overflow=fail_on_beat_overflow,
+                raw_items_by_clip=raw_items_by_clip,
+            )
+            if norm_overlays:
+                resolved_overlays = resolve_overlay_timings(
+                    norm_overlays, narration_tracks, expected_dur=active_expected_dur
+                )
+                for idx_ov, ov in enumerate(resolved_overlays):
+                    ov_png = os.path.join(work_dir, f"overlay_{idx_ov}_{ov['id']}.png")
+                    if ov["type"] == "cross_section":
+                        render_cross_section_diagram(
+                            ov_png,
+                            width=TARGET_WIDTH,
+                            height=TARGET_HEIGHT,
+                            bg_alpha=ov.get("bg_alpha", DEFAULT_DIAGRAM_BG_ALPHA),
+                        )
+                    ov["path"] = ov_png
+        elif any(line.strip() for line in narration_lines):
             narration_tracks = prepare_narration_tracks(
                 narration_lines,
-                base_plan["segment_windows"],
+                active_windows,
                 work_dir=work_dir,
                 voice=voice,
                 max_speed=max_narration_speed,
                 tts_fn=tts_fn,
             )
-            if narration_tracks:
-                ass_path = os.path.join(work_dir, "timelapse_subtitles.ass")
-                write_timelapse_ass(
-                    ass_path,
-                    narration_tracks,
-                    width=TARGET_WIDTH,
-                    height=TARGET_HEIGHT,
-                    max_chars=subtitle_max_chars,
-                )
+
+        if narration_tracks:
+            ass_path = os.path.join(work_dir, "timelapse_subtitles.ass")
+            write_timelapse_ass(
+                ass_path,
+                narration_tracks,
+                width=TARGET_WIDTH,
+                height=TARGET_HEIGHT,
+                max_chars=subtitle_max_chars,
+                subtitle_pos_ratio=effective_sub_ratio,
+                max_subtitle_chunk_sec=subtitle_max_chunk_sec if use_beats else None,
+            )
 
         plan = build_filter_complex(
             infos,
@@ -1119,6 +3247,10 @@ def merge_clips(
             narration_tracks=narration_tracks,
             ass_path=ass_path,
             duck_db=duck_db,
+            punch_scale=effective_punch_scale,
+            clip_speeds=clip_speeds,
+            extra_sources=extra_src_list,
+            overlay_inputs=resolved_overlays,
         )
 
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -1128,6 +3260,10 @@ def merge_clips(
             cmd += ["-i", p]
         for tr in narration_tracks:
             cmd += ["-i", tr["audio_path"]]
+        for es in extra_src_list:
+            cmd += ["-i", es["path"]]
+        for ov in resolved_overlays:
+            cmd += ["-i", ov["path"]]
         cmd += [
             "-filter_complex",
             plan["filter_complex"],
@@ -1172,6 +3308,17 @@ def merge_clips(
         {k: v for k, v in tr.items() if k != "audio_path"}
         for tr in narration_tracks
     ]
+    overlays_summary = [
+        {k: v for k, v in ov.items() if k != "path"}
+        for ov in resolved_overlays
+    ]
+    beat_metrics = (
+        compute_beat_metrics(narration_tracks, out_info["duration"], resolved_overlays=overlays_summary)
+        if narration_tracks
+        else None
+    )
+    if beat_metrics is not None:
+        beat_metrics["tts_rate"] = tts_rate or DEFAULT_TTS_RATE
 
     return {
         "output": output_path,
@@ -1185,12 +3332,27 @@ def merge_clips(
         "loop_mode": plan["loop_mode"],
         "loop_fade_sec": plan["loop_fade_sec"],
         "speed_factor": plan["speed_factor"],
+        "clip_speeds": plan.get("clip_speeds"),
+        "narration_mode": "beats" if use_beats else ("narration" if narration_tracks else "none"),
         "has_narration": bool(narration_tracks),
         "has_subtitles": bool(ass_path),
+        "subtitle_pos_ratio": effective_sub_ratio,
+        "subtitle_max_chunk_sec": subtitle_max_chunk_sec if use_beats else None,
+        "punch_scale": effective_punch_scale if use_beats else 1.0,
+        "zoom_tiers": list(zoom_tiers) if zoom_tiers else None,
+        "anchor_y_tiers": list(anchor_y_tiers) if anchor_y_tiers else None,
+        "has_alt_sources": bool(plan.get("has_alt_sources")),
+        "has_punch_cuts": bool(plan.get("has_punch_cuts")),
+        "overlay_count": len(overlays_summary),
+        "overlays": overlays_summary,
+        "callout_count": int(plan.get("callout_count", 0)),
         "duck_db": float(duck_db) if narration_tracks else None,
         "tts_engines": engines,
         "tts_voices": voices,
+        "tts_rate": tts_rate or DEFAULT_TTS_RATE,
+        "tail_silence_max_sec": tail_silence_max_sec,
         "narration_segments": narr_summary,
+        "beat_metrics": beat_metrics,
         "previews": previews,
     }
 
@@ -1296,6 +3458,8 @@ def process_folder(
         safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", job["id"]).strip("_") or "timelapse"
         output_path = os.path.join(input_dir, f"timelapse_{safe_id}.mp4")
 
+    extra_sources = discover_extra_sources(input_dir, job.get("beats"), clip_count=len(clips))
+
     render_res = merge_clips(
         clips,
         output_path,
@@ -1305,10 +3469,22 @@ def process_folder(
         loop_mode=job["loop_mode"],
         max_duration_sec=job["max_duration_sec"],
         narration=job.get("narration"),
+        beats=job.get("beats"),
+        overlays=job.get("overlays"),
         voice=voice_override or job.get("voice") or DEFAULT_TTS_VOICE,
+        tts_rate=job.get("tts_rate"),
         duck_db=job.get("duck_db", DEFAULT_DUCK_DB),
         max_narration_speed=job.get("max_narration_speed", MAX_NARRATION_SPEED),
         subtitle_max_chars=job.get("subtitle_max_chars", SUBTITLE_MAX_CHARS),
+        subtitle_pos_ratio=job.get("subtitle_pos_ratio"),
+        subtitle_max_chunk_sec=job.get("subtitle_max_chunk_sec"),
+        punch_scale=job.get("punch_scale", DEFAULT_PUNCH_SCALE),
+        zoom_tiers=job.get("zoom_tiers"),
+        anchor_y_tiers=job.get("anchor_y_tiers"),
+        beat_gap_max_sec=job.get("beat_gap_max_sec", DEFAULT_BEAT_GAP_MAX_SEC),
+        clip_boundary_gap_max_sec=job.get("clip_boundary_gap_max_sec"),
+        tail_silence_max_sec=job.get("tail_silence_max_sec"),
+        extra_sources=extra_sources,
         tts_fn=tts_fn,
         preview_dir=preview_dir,
     )
@@ -1342,15 +3518,20 @@ def main(argv=None):
     if not args.input_dir:
         parser.error("input_dir 인자가 필요합니다 (또는 --verify-showit-channel 사용).")
 
-    result = process_folder(
-        args.input_dir,
-        output_path=args.output,
-        job_path=args.job,
-        dry_run=args.dry_run,
-        crossfade_override=args.crossfade,
-        voice_override=args.voice,
-        preview_dir=args.preview_dir,
-    )
+    try:
+        result = process_folder(
+            args.input_dir,
+            output_path=args.output,
+            job_path=args.job,
+            dry_run=args.dry_run,
+            crossfade_override=args.crossfade,
+            voice_override=args.voice,
+            preview_dir=args.preview_dir,
+        )
+    except BeatOverflowError as exc:
+        print("BEAT_OVERFLOW_REPORT " + json.dumps(exc.metrics, ensure_ascii=False))
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
     print("TIMELAPSE_RESULT " + json.dumps(result, ensure_ascii=False))
     return result
 

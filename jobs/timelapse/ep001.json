@@ -8,19 +8,225 @@
     "#AIvideo",
     "#Shorts"
   ],
-  "narration": [
-    "How do you build a research station where the wind can bury a house overnight? You dig into the cliff.",
-    "Crews cut a pocket into the ice wall, a shield from the worst storms.",
-    "But they don't build on the ice. Steel legs go straight down into the rock.",
-    "Why the gap? A warm building on ice melts its own foundation. Raised up, the wind blows snow underneath instead of piling it up.",
-    "The rooms arrive as ready-made modules, because the building season here is short.",
-    "Panels, windows, wind turbines. Then the lights come on.",
-    "A home for scientists, tucked inside the ice. Would you spend a winter here?"
+  "zoom_tiers": [
+    1.0,
+    1.18,
+    1.3
+  ],
+  "anchor_y_tiers": [
+    0.35,
+    0.5,
+    0.62
+  ],
+  "overlays": [
+    {
+      "id": "air_gap_diagram",
+      "type": "cross_section",
+      "start_beat": 10,
+      "end_beat": 10,
+      "duration_sec": 2.8,
+      "bg_alpha": 212
+    }
+  ],
+  "beats": [
+    {
+      "clip": 0,
+      "text": "This research station is built inside a cliff of ice.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": {
+        "text": "ICE CLIFF",
+        "kind": "label",
+        "x_ratio": 0.54,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.38,
+        "duration_sec": 2.0
+      }
+    },
+    {
+      "clip": 0,
+      "text": "Why would anyone build here?",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "First, the crew levels the only flat ground.",
+      "scale": 1.3,
+      "anchor_y": 0.66,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "Out in the open, wind buries buildings in snow.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "So they cut a pocket into the ice wall.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "The cliff becomes the shield.",
+      "scale": 1.3,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "But ice is a terrible foundation.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "Heat from the rooms would slowly melt it.",
+      "scale": 1.18,
+      "anchor_y": 0.66,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "So steel legs go down to solid rock.",
+      "scale": 1.3,
+      "anchor_y": 0.58,
+      "source": "alt_low",
+      "source_start": 0.5,
+      "callout": {
+        "text": "LEGS",
+        "kind": "label",
+        "x_ratio": 0.33,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.75,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Why the gap under the deck?",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "motion": {
+        "type": "push_in",
+        "rate_per_sec": 0.06
+      },
+      "callout": {
+        "text": "GAP",
+        "kind": "label",
+        "x_ratio": 0.68,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.76,
+        "duration_sec": 1.5
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Wind sweeps snow underneath instead of piling it up.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 3,
+      "text": "Rooms arrive as finished modules.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "source": "alt_top",
+      "source_start": 0.5,
+      "callout": {
+        "text": "MODULE",
+        "kind": "label",
+        "x_ratio": 0.68,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.64,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 4,
+      "text": "The building season here is short.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "Panels seal the frame before the weather turns.",
+      "scale": 1.18,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "Wind turbines and solar panels add power.",
+      "scale": 1.3,
+      "anchor_y": 0.35,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Then the first lights come on.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Window by window, the station wakes up.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "The antenna rises. Warm air starts to flow.",
+      "scale": 1.18,
+      "anchor_y": 0.35,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Outside, the polar night begins.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Inside, scientists will stay through the winter.",
+      "scale": 1.3,
+      "anchor_y": 0.66,
+      "source": "alt_orbit",
+      "source_start": 0.0,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Would you spend a winter here?",
+      "scale": 1.18,
+      "anchor_y": 0.5,
+      "source": "alt_orbit",
+      "callout": null
+    }
   ],
   "voice": "en-US-AndrewNeural",
+  "tts_rate": "-8%",
   "duck_db": -12.0,
   "max_narration_speed": 1.15,
   "subtitle_max_chars": 32,
+  "subtitle_pos_ratio": 0.15,
+  "subtitle_max_chunk_sec": 2.0,
+  "punch_scale": 1.18,
+  "beat_gap_max_sec": 0.15,
+  "clip_boundary_gap_max_sec": 0.2,
+  "tail_silence_max_sec": 0.4,
   "loop": true,
   "crossfade_sec": 0.15,
   "loop_fade_sec": 0.5,

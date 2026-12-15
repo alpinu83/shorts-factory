@@ -20,6 +20,11 @@ on:
         required: false
         type: string
         default: ""
+      extra_clips_repo_dir:
+        description: 'Optional public GitHub repo dir for alt/replacement clips (e.g. "alpinu83/blog-drafts/main/timelapse/ep001")'
+        required: false
+        type: string
+        default: "alpinu83/blog-drafts/main/timelapse/ep001"
       dry_run:
         description: "Dry-run mode (default true: verify channel and render without uploading)"
         required: false
@@ -41,6 +46,7 @@ jobs:
       DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
       JOB_FILE: ${{ inputs.job_file || 'jobs/timelapse/ep001.json' }}
       CLIP_OVERRIDES: ${{ inputs.clip_overrides }}
+      EXTRA_CLIPS_REPO_DIR: ${{ inputs.extra_clips_repo_dir }}
       RAW_DIR: /tmp/timelapse-raw
       CLIP_DIR: /tmp/timelapse-clips
       ARTIFACT_DIR: /tmp/timelapse-artifacts
@@ -51,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core espeak-ng > /dev/null
-          pip install -q --upgrade gdown edge-tts gTTS
+          pip install -q --upgrade gdown edge-tts gTTS pillow
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -v
@@ -254,6 +260,66 @@ jobs:
               else:
                   missing.append(f"{target_name} (source: {source_name})")
 
+          # Copy any extra alt_*.mp4 / non-slot mp4s (e.g. alt_low.mp4) into CLIP_DIR for beats[].source
+          slot_target_lowers = {t.lower() for t, _ in slot_sources}
+          copied_extras = []
+          for fn_lower, (orig_name, full, sz, digest) in sorted(by_lower.items()):
+              if fn_lower in slot_target_lowers:
+                  continue
+              dest = os.path.join(clip_dir, orig_name)
+              if not os.path.isfile(dest):
+                  shutil.copy2(full, dest)
+                  copied_extras.append(orig_name)
+          if copied_extras:
+              print("Copied extra source clips:", ", ".join(copied_extras))
+
+          # Optional: fetch alt_*.mp4 and replacement clip_N.mp4 from public GitHub repo dir (e.g. alpinu83/blog-drafts/main/timelapse/ep001)
+          extra_repo_dir = (os.environ.get("EXTRA_CLIPS_REPO_DIR") or "").strip().strip("/")
+          repo_extras = []
+          if extra_repo_dir:
+              parts = extra_repo_dir.split("/", 3)
+              if len(parts) == 4:
+                  r_owner, r_repo, r_ref, r_path = parts
+                  extra_clone = "/tmp/timelapse-extra-repo"
+                  shutil.rmtree(extra_clone, ignore_errors=True)
+                  subprocess.run(
+                      ["git", "clone", "--depth", "1", "--branch", r_ref, "--filter=blob:none", "--sparse",
+                       f"https://github.com/{r_owner}/{r_repo}.git", extra_clone],
+                      check=True,
+                  )
+                  subprocess.run(["git", "-C", extra_clone, "sparse-checkout", "set", r_path], check=True)
+                  src_dir = os.path.join(extra_clone, r_path)
+                  if os.path.isdir(src_dir):
+                      for ename in sorted(os.listdir(src_dir)):
+                          if not ename.lower().endswith(".mp4") or "_v1." in ename.lower():
+                              continue
+                          src_f = os.path.join(src_dir, ename)
+                          if not os.path.isfile(src_f):
+                              continue
+                          dest = os.path.join(clip_dir, ename)
+                          shutil.copy2(src_f, dest)
+                          repo_extras.append(ename)
+                          # If this replaced a slot clip (e.g. clip_4.mp4), refresh its probe entry
+                          for cp in clip_probes:
+                              if cp["name"].lower() == ename.lower():
+                                  cp["orig_name"] = f"{extra_repo_dir}/{ename}"
+                                  cp["bytes"] = os.path.getsize(dest)
+                                  cp["sha256_12"] = hashlib.sha256(open(dest, "rb").read()).hexdigest()[:12]
+                                  p = subprocess.run(
+                                      ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json", dest],
+                                      capture_output=True, text=True, check=False,
+                                  )
+                                  if p.returncode == 0:
+                                      info = json.loads(p.stdout or "{}")
+                                      vstream = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
+                                      cp["width"] = vstream.get("width")
+                                      cp["height"] = vstream.get("height")
+                                      cp["duration_sec"] = round(float((info.get("format") or {}).get("duration") or 0), 3)
+                                      cp["fps"] = vstream.get("r_frame_rate")
+                                      cp["valid"] = True
+                  if repo_extras:
+                      print("Downloaded extra repo clips:", ", ".join(sorted(repo_extras)))
+
           inventory = {
               "folder_id": folder_id,
               "clip_overrides": overrides,
@@ -331,11 +397,43 @@ jobs:
             EXTRA_ARGS+=(--dry-run)
           fi
 
+          set +e
           python3 scripts/make_timelapse.py "$CLIP_DIR" \
             --job "$JOB_FILE" \
             -o "$OUT_MP4" \
             --preview-dir "$ARTIFACT_DIR/previews" \
             "${EXTRA_ARGS[@]}" | tee /tmp/timelapse_run.log
+          RENDER_RC=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$RENDER_RC" -ne 0 ]; then
+            python3 - <<'PY'
+          import json
+          import os
+          import sys
+          sys.path.insert(0, "scripts")
+          import make_timelapse
+
+          artifact_dir = os.environ["ARTIFACT_DIR"]
+          overflow_metrics = None
+          if os.path.isfile("/tmp/timelapse_run.log"):
+              with open("/tmp/timelapse_run.log", encoding="utf-8") as f:
+                  for line in f:
+                      if line.startswith("BEAT_OVERFLOW_REPORT "):
+                          overflow_metrics = json.loads(line[len("BEAT_OVERFLOW_REPORT "):].strip())
+          if overflow_metrics:
+              md = make_timelapse.format_beat_metrics_markdown(overflow_metrics)
+              with open(os.path.join(artifact_dir, "beat_metrics.json"), "w", encoding="utf-8") as f:
+                  json.dump(overflow_metrics, f, ensure_ascii=False, indent=2)
+              with open(os.path.join(artifact_dir, "beat_metrics.md"), "w", encoding="utf-8") as f:
+                  f.write(md)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as f:
+                      f.write(md + "\n")
+          PY
+            exit "$RENDER_RC"
+          fi
 
       - name: Extract captures and write summary
         env:
@@ -346,6 +444,10 @@ jobs:
           import json
           import os
           import subprocess
+          import sys
+
+          sys.path.insert(0, "scripts")
+          import make_timelapse
 
           artifact_dir = os.environ["ARTIFACT_DIR"]
           mp4_path = os.environ["OUT_MP4"]
@@ -387,10 +489,14 @@ jobs:
               if p.returncode != 0 or not os.path.isfile(out_png):
                   raise RuntimeError(f"Frame capture failed ({src} @ {ts:.3f}s): {p.stderr[-300:]}")
 
+          t10 = round(min(10.0, max(0.0, total_dur - 0.2)), 2)
           t24 = round(min(24.0, max(0.0, total_dur - 0.2)), 2)
+          t40 = round(min(40.0, max(0.0, total_dur - 0.2)), 2)
           end_ts = round(max(0.0, total_dur - 0.15), 2)
           grab_frame(mp4_path, 0.0, os.path.join(artifact_dir, "capture_0s.png"))
+          grab_frame(mp4_path, t10, os.path.join(artifact_dir, "capture_10s.png"))
           grab_frame(mp4_path, t24, os.path.join(artifact_dir, "capture_24s.png"))
+          grab_frame(mp4_path, t40, os.path.join(artifact_dir, "capture_40s.png"))
           try:
               grab_frame(mp4_path, end_ts, os.path.join(artifact_dir, "capture_end.png"))
           except RuntimeError:
@@ -399,11 +505,75 @@ jobs:
 
           result["captures"] = {
               "capture_0s.png": 0.0,
+              "capture_10s.png": t10,
               "capture_24s.png": t24,
+              "capture_40s.png": t40,
               "capture_end.png": end_ts,
           }
+          callout_captures = {}
+          callout_idx = 0
+          narr_segs = render.get("narration_segments") or []
+          for seg_i, seg in enumerate(narr_segs):
+              co = seg.get("callout")
+              if not co:
+                  continue
+              callout_idx += 1
+              c_start = float(seg["start_sec"])
+              next_s = float(narr_segs[seg_i + 1]["start_sec"]) if seg_i + 1 < len(narr_segs) else total_dur
+              c_dur = min(float(co.get("duration_sec", 1.8)), max(0.3, next_s - c_start))
+              c_mid = round(min(max(0.1, c_start + c_dur * 0.45), max(0.1, total_dur - 0.2)), 2)
+              fname = f"callout_{callout_idx}.png"
+              grab_frame(mp4_path, c_mid, os.path.join(artifact_dir, "previews", fname))
+              callout_captures[fname] = {"ts": c_mid, "text": co.get("display_text") or co.get("text")}
+          result["callout_captures"] = callout_captures
+
+          diagram_captures = {}
+          for ov_idx, ov in enumerate(render.get("overlays") or [], start=1):
+              ov_s = float(ov["start_sec"])
+              ov_e = float(ov["end_sec"])
+              ov_mid = round(min(max(0.1, (ov_s + ov_e) * 0.5), max(0.1, total_dur - 0.2)), 2)
+              fname = f"diagram_{ov_idx}.png"
+              grab_frame(mp4_path, ov_mid, os.path.join(artifact_dir, fname))
+              diagram_captures[fname] = {"ts": ov_mid, "id": ov.get("id"), "type": ov.get("type")}
+          result["diagram_captures"] = diagram_captures
+
+          zoom_captures = {}
+          alt_captures = {}
+          beat_captures = {}
+          for seg in narr_segs:
+              bi = seg.get("beat_index")
+              if bi is None:
+                  continue
+              sc = float(seg.get("punch_scale", 1.0))
+              ay = seg.get("anchor_y")
+              mid = round(min(max(0.1, (float(seg["start_sec"]) + float(seg["end_sec"])) * 0.5), max(0.1, total_dur - 0.2)), 2)
+              if bi in (8, 12, 13, 14, 15, 16, 17):
+                  bname = f"beat_{bi:02d}.png"
+                  grab_frame(mp4_path, mid, os.path.join(artifact_dir, "previews", bname))
+                  beat_captures[bname] = {"ts": mid, "beat_index": bi, "scale": sc, "anchor_y": ay}
+              if sc > 1.0 + 1e-3:
+                  zname = f"zoom_beat_{bi:02d}.png"
+                  grab_frame(mp4_path, mid, os.path.join(artifact_dir, "previews", zname))
+                  zoom_captures[zname] = {"ts": mid, "beat_index": bi, "scale": sc, "anchor_y": ay}
+              if seg.get("source") and seg.get("source") != f"clip_{seg.get('clip')}":
+                  aname = f"alt_beat_{bi:02d}_{seg['source']}.png"
+                  grab_frame(mp4_path, mid, os.path.join(artifact_dir, "previews", aname))
+                  alt_captures[aname] = {"ts": mid, "beat_index": bi, "source": seg.get("source")}
+          result["zoom_captures"] = zoom_captures
+          result["alt_captures"] = alt_captures
+          result["beat_captures"] = beat_captures
+
           with open(os.path.join(artifact_dir, "result.json"), "w", encoding="utf-8") as f:
               json.dump(result, f, ensure_ascii=False, indent=2)
+
+          beat_metrics = render.get("beat_metrics")
+          beat_md = ""
+          if beat_metrics:
+              beat_md = make_timelapse.format_beat_metrics_markdown(beat_metrics)
+              with open(os.path.join(artifact_dir, "beat_metrics.json"), "w", encoding="utf-8") as f:
+                  json.dump(beat_metrics, f, ensure_ascii=False, indent=2)
+              with open(os.path.join(artifact_dir, "beat_metrics.md"), "w", encoding="utf-8") as f:
+                  f.write(beat_md)
 
           upload_line = (
               f"dryRun=True (`{upload.get('reason')}`)"
@@ -414,12 +584,15 @@ jobs:
               "## Timelapse Render & Upload Summary",
               "",
               f"- **Job**: `{result['job']['id']}` — {result['job']['title']}",
+              f"- **Mode**: `{render.get('narration_mode')}` (punch_scale={render.get('punch_scale')}, subtitle_pos_ratio={render.get('subtitle_pos_ratio')}, callouts={render.get('callout_count')})",
               f"- **Output**: `{os.path.basename(mp4_path)}` ({render['width']}x{render['height']}, {render['duration_sec']}s)",
               f"- **Audio / Narration / Subtitles**: audio={render['has_audio']}, narration={render['has_narration']}, subtitles={render['has_subtitles']} (duck={render['duck_db']}dB)",
               f"- **Upload**: {upload_line}",
-              f"- **Captures**: `capture_0s.png` (0.0s), `capture_24s.png` ({t24}s), `capture_end.png` ({end_ts}s) + `previews/preview_1~3.png`",
+              f"- **Captures**: `capture_0s.png` (0.0s), `capture_10s.png` ({t10}s), `capture_24s.png` ({t24}s), `capture_40s.png` ({t40}s), `capture_end.png` ({end_ts}s) + `previews/preview_1~3.png`",
           ]
           md = "\n".join(md_lines) + "\n"
+          if beat_md:
+              md += "\n" + beat_md
           with open(os.path.join(artifact_dir, "summary.md"), "w", encoding="utf-8") as f:
               f.write(md)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
