@@ -395,7 +395,7 @@ class CliEndToEndTest(unittest.TestCase):
                 }).encode())
             if "/channels?" in url:
                 return FakeResp(json.dumps({
-                    "items": [{"id": SHOWIT_ID, "snippet": {"title": "ShowIt", "customUrl": "@showit-p3f"}}]
+                    "items": [{"id": SHOWIT_ID, "snippet": {"title": "ShowIt", "customUrl": "@showit.gmcorp"}}]
                 }).encode())
             if "/commentThreads" in url:
                 return FakeResp(json.dumps({"items": [thread]}).encode())
