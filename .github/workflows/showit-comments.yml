@@ -1,0 +1,73 @@
+name: showit-comments
+
+# ShowIt(@showit.gmcorp, UC5YJI9-LqtowXULE0_wclvg) 댓글 조회(list) 및 답글 게시(reply, 기본 dry_run=true).
+# cron(schedule) 트리거는 두지 않고 workflow_dispatch로만 수동/정기 실행한다.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "실행 모드: list (최근 7일 미답변 최상위 댓글 조회) 또는 reply (답글 게시/dry-run)"
+        required: true
+        type: choice
+        default: "list"
+        options:
+          - list
+          - reply
+      replies_json:
+        description: 'mode=reply 입력 JSON 배열: [{"comment_id":"...","text":"..."}] (최대 10개)'
+        required: false
+        type: string
+        default: "[]"
+      dry_run:
+        description: "답글 dry-run 여부 (기본 true: 검증만 하고 실제 게시하지 않음)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: showit-comments
+  cancel-in-progress: false
+
+jobs:
+  showit-comments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MODE: ${{ inputs.mode || 'list' }}
+      REPLIES_JSON: ${{ inputs.replies_json || '[]' }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      OUTPUT_DIR: /tmp/showit-comments-artifacts
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile check and unit tests
+        run: |
+          python3 -m py_compile scripts/youtube_comments.py
+          python3 -m unittest tests/test_youtube_comments.py -v
+
+      - name: Run ShowIt comments workflow
+        env:
+          SHOWIT_YT_REFRESH_TOKEN: ${{ secrets.SHOWIT_YT_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          rm -rf "$OUTPUT_DIR"
+          mkdir -p "$OUTPUT_DIR"
+          python3 scripts/youtube_comments.py \
+            --mode "${MODE:-list}" \
+            --replies-json "${REPLIES_JSON:-[]}" \
+            --dry-run "${DRY_RUN:-true}" \
+            --output-dir "$OUTPUT_DIR"
+
+      - name: Upload ShowIt comments artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: showit-comments-${{ inputs.mode || 'list' }}-${{ github.run_id }}
+          path: /tmp/showit-comments-artifacts
+          if-no-files-found: warn
+          retention-days: 7
