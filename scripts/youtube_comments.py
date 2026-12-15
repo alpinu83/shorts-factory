@@ -597,7 +597,7 @@ def write_outputs(report, output_dir=None, summary_path=None):
             json.dump(report, f, ensure_ascii=False, indent=2)
         if mode == "list" and "comments" in report:
             with open(os.path.join(output_dir, "comments.json"), "w", encoding="utf-8") as f:
-                json.dump(report["comments"], ensure_ascii=False, indent=2)
+                json.dump(report["comments"], f, ensure_ascii=False, indent=2)
         with open(os.path.join(output_dir, "summary.md"), "w", encoding="utf-8") as f:
             f.write(md)
     if summary_path:

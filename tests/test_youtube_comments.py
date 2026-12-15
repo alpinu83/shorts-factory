@@ -365,6 +365,7 @@ class WorkflowConfigTest(unittest.TestCase):
             content = f.read()
 
         self.assertIn("workflow_dispatch:", content)
+        self.assertNotIn("\n  push:", content)
         self.assertNotIn("schedule:", content)
         self.assertNotIn("cron:", content)
         self.assertIn("mode:", content)
@@ -375,6 +376,69 @@ class WorkflowConfigTest(unittest.TestCase):
         self.assertIn("YT_CLIENT_ID", content)
         self.assertIn("YT_CLIENT_SECRET", content)
         self.assertNotIn("secrets.YT_REFRESH_TOKEN", content)
+
+
+class CliEndToEndTest(unittest.TestCase):
+    def test_cli_list_and_reply_dry_run_write_summary_and_artifacts(self):
+        recent_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        thread = _make_thread("c_e2e_1", "-agV2ZuGHw4", text="Nice video!", author="Tester", published_at=recent_ts)
+        post_called = []
+
+        def fake_urlopen(req, timeout=0):
+            url = req.full_url
+            if req.get_method() == "POST":
+                post_called.append(url)
+                raise AssertionError("POST must not be called in list or reply dry_run")
+            if "oauth2.googleapis.com/tokeninfo" in url:
+                return FakeResp(json.dumps({
+                    "scope": "https://www.googleapis.com/auth/youtube.force-ssl"
+                }).encode())
+            if "/channels?" in url:
+                return FakeResp(json.dumps({
+                    "items": [{"id": SHOWIT_ID, "snippet": {"title": "ShowIt", "customUrl": "@showit-p3f"}}]
+                }).encode())
+            if "/commentThreads" in url:
+                return FakeResp(json.dumps({"items": [thread]}).encode())
+            if "/videos" in url:
+                return FakeResp(json.dumps({
+                    "items": [{"id": "-agV2ZuGHw4", "snippet": {"title": "ShowIt Ep1", "channelId": SHOWIT_ID}}]
+                }).encode())
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_file = os.path.join(tmpdir, "step_summary.md")
+            out_list = os.path.join(tmpdir, "list")
+            out_reply = os.path.join(tmpdir, "reply")
+            with mock.patch.object(youtube_upload, "access_token", return_value=SECRET_TOKEN):
+                with mock.patch.object(youtube_comments.urllib.request, "urlopen", fake_urlopen):
+                    with mock.patch.object(youtube_upload.urllib.request, "urlopen", fake_urlopen):
+                        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": summary_file}):
+                            rc1 = youtube_comments.run_cli(["--mode", "list", "--output-dir", out_list])
+                            rc2 = youtube_comments.run_cli([
+                                "--mode", "reply",
+                                "--replies-json", json.dumps([{"comment_id": "c_e2e_1", "text": "Thank you!"}]),
+                                "--dry-run", "true",
+                                "--output-dir", out_reply,
+                            ])
+
+            self.assertEqual(rc1, 0)
+            self.assertEqual(rc2, 0)
+            self.assertEqual(post_called, [])
+            with open(os.path.join(out_list, "comments.json"), encoding="utf-8") as f:
+                comments = json.load(f)
+            self.assertEqual(len(comments), 1)
+            self.assertEqual(comments[0]["comment_id"], "c_e2e_1")
+            self.assertEqual(comments[0]["video_title"], "ShowIt Ep1")
+            with open(os.path.join(out_reply, "showit_comments_reply.json"), encoding="utf-8") as f:
+                rep_report = json.load(f)
+            self.assertTrue(rep_report["dry_run"])
+            self.assertEqual(rep_report["summary"]["dry_run_ok"], 1)
+            self.assertEqual(rep_report["summary"]["posted"], 0)
+            with open(summary_file, encoding="utf-8") as f:
+                md = f.read()
+            self.assertIn("mode=list", md)
+            self.assertIn("mode=reply", md)
+            self.assertNotIn(SECRET_TOKEN, md)
 
 
 if __name__ == "__main__":

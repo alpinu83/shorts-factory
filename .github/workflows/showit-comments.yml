@@ -3,9 +3,6 @@ name: showit-comments
 # ShowIt(@ShowIt-p3f, UC5YJI9-LqtowXULE0_wclvg) 댓글 조회(list) 및 답글 게시(reply, 기본 dry_run=true).
 # cron(schedule) 트리거는 두지 않고 workflow_dispatch로만 수동/정기 실행한다.
 on:
-  push:
-    branches:
-      - feat/showit-comment-reply
   workflow_dispatch:
     inputs:
       mode:
