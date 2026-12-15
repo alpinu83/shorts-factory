@@ -100,7 +100,7 @@
       "callout": {
         "text": "LEGS",
         "kind": "label",
-        "x_ratio": 0.56,
+        "x_ratio": 0.72,
         "y_ratio": 0.25,
         "target_y_ratio": 0.68,
         "duration_sec": 1.8
@@ -139,9 +139,9 @@
       "callout": {
         "text": "MODULE",
         "kind": "label",
-        "x_ratio": 0.58,
+        "x_ratio": 0.68,
         "y_ratio": 0.25,
-        "target_y_ratio": 0.58,
+        "target_y_ratio": 0.64,
         "duration_sec": 1.8
       }
     },
