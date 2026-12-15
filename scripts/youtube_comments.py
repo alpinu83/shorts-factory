@@ -1,4 +1,4 @@
-"""ShowIt(@ShowIt-p3f) YouTube 댓글 조회(list) 및 답글 게시(reply, 기본 dry_run=True).
+"""ShowIt(@showit.gmcorp) YouTube 댓글 조회(list) 및 답글 게시(reply, 기본 dry_run=True).
 
 표준 라이브러리만 사용. OAuth 토큰·클라이언트 비밀값은 환경변수로만 받고 절대 출력하지 않음.
 인증은 scripts/youtube_upload.py의 access_token(env_prefix="SHOWIT_YT_")을 재사용한다.
@@ -20,7 +20,7 @@ if _SCRIPT_DIR not in sys.path:
 import youtube_upload  # noqa: E402
 
 SHOWIT_CHANNEL_ID = "UC5YJI9-LqtowXULE0_wclvg"
-SHOWIT_CHANNEL_HANDLE = "@ShowIt-p3f"
+SHOWIT_CHANNEL_HANDLE = "@showit.gmcorp"
 SHOWIT_ENV_PREFIX = "SHOWIT_YT_"
 
 REQUIRED_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
