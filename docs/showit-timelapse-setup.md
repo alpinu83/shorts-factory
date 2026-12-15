@@ -1,4 +1,4 @@
-# ShowIt (@ShowIt-p3f) 글로벌 AI 타임랩스 쇼츠 업로드 설정 안내
+# ShowIt (@showit.gmcorp) 글로벌 AI 타임랩스 쇼츠 업로드 설정 안내
 
 이 문서는 `scripts/make_timelapse.py`로 8초 9:16 클립 7개(`clip_0.mp4`~`clip_6.mp4`)를 루프 쇼츠 1편으로 합친 뒤 **ShowIt** 채널에 **비공개(`private`)** 로 업로드하기 위한 설정과 채널 설명 초안을 정리합니다.
 
@@ -7,7 +7,7 @@
 ## 1. 대상 채널 정보 및 안전 원칙
 
 - **채널명**: ShowIt
-- **핸들**: `@ShowIt-p3f`
+- **핸들**: `@showit.gmcorp`
 - **채널 ID**: `UC5YJI9-LqtowXULE0_wclvg`
 - **공개 정책**: 자동 업로드는 **항상 `private`(비공개)** 으로만 실행됩니다 (`youtube_upload.py` 공개 가드 적용, `publishAt` 미사용). 공개 전환은 대표님이 YouTube Studio에서 영상과 AI 표시를 확인한 뒤 직접 진행합니다.
 - **영어 내레이션 및 화면 자막**: 편 정보 JSON에 `narration` 배열(8초 구간별 영어 1줄, 총 7줄)을 넣으면 무료·키 없는 영어 음성(`edge-tts` 기본 `en-US-AndrewNeural` → `gTTS` → Windows SAPI / `espeak-ng` 폴백)으로 합성하고, 각 줄을 해당 8초 구간 안에 맞춥니다(넘칠 때만 말 속도를 최대 `1.15`배까지 조정). 내레이션이 나오는 구간에는 Veo 현장 소리를 `-12dB` 안팎으로 부드럽게 낮추고, 같은 문장을 세로 `1080×1920` 하단 3분의 1 위(`MarginV=640`), 굵은 흰 글씨 + 검은 테두리, 한 줄 최대 `32`자 안팎으로 줄바꿈해 자막으로 넣습니다. `narration`을 비우면 자막·내레이션 없이 합칩니다.
@@ -23,7 +23,7 @@
 
 ## 2. 채널 설명 초안 (영어, YouTube Studio 채널 맞춤설정용)
 
-대표님 확정(12/12)에 따라 ShowIt(`@ShowIt-p3f`) 채널의 **정보(Description)** 란에 넣을 영어 채널 설명 초안입니다.
+대표님 확정(12/12)에 따라 ShowIt(`@showit.gmcorp`) 채널의 **정보(Description)** 란에 넣을 영어 채널 설명 초안입니다.
 
 ### 기본 초안 (권장)
 
@@ -52,7 +52,7 @@ ShowIt 비공개 업로드를 실제로 활성화하려면 아래 환경변수(�
 
 | 변수명 | 필수 여부 | 설명 |
 |---|---|---|
-| `SHOWIT_YT_REFRESH_TOKEN` | **필수** | ShowIt(`@ShowIt-p3f`) 계정으로 OAuth 동의 후 발급한 Refresh Token. 기존 `YT_REFRESH_TOKEN`과 **절대 섞어 쓰지 않음**(코드에서도 폴백 차단). |
+| `SHOWIT_YT_REFRESH_TOKEN` | **필수** | ShowIt(`@showit.gmcorp`) 계정으로 OAuth 동의 후 발급한 Refresh Token. 기존 `YT_REFRESH_TOKEN`과 **절대 섞어 쓰지 않음**(코드에서도 폴백 차단). |
 | `SHOWIT_YT_CLIENT_ID` | 선택 | ShowIt 전용 OAuth Client ID (미설정 시 `YT_CLIENT_ID` 재사용) |
 | `SHOWIT_YT_CLIENT_SECRET` | 선택 | ShowIt 전용 OAuth Client Secret (미설정 시 `YT_CLIENT_SECRET` 재사용) |
 

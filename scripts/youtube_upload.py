@@ -107,7 +107,10 @@ def fetch_channel_info(token):
 
 
 def verify_channel(env_prefix="YT_", expected_channel_id=None, expected_handle=None, token=None):
-    """토큰으로 channels.list(mine=true) 호출 → 채널 이름·핸들·ID를 로그에 남기고 기대 채널이 아니면 즉시 중단."""
+    """토큰으로 channels.list(mine=true) 호출 → 채널 이름·핸들·ID를 로그에 남기고 기대 채널 ID가 다르면 즉시 중단.
+
+    expected_channel_id가 일치하면 핸들(customUrl)이 바뀌었더라도 경고만 남기고 통과한다.
+    """
     tok = token or access_token(env_prefix=env_prefix)
     info = fetch_channel_info(tok)
     ch_id = info["id"]
@@ -120,10 +123,16 @@ def verify_channel(env_prefix="YT_", expected_channel_id=None, expected_handle=N
             f"actual_title={ch_title!r} actual_handle={ch_handle!r} → 업로드를 중단합니다."
         )
     if expected_handle and ch_handle and ch_handle.lower() != expected_handle.lower():
-        sys.exit(
-            f"CHANNEL_MISMATCH: expected_handle={expected_handle} actual_handle={ch_handle} "
-            f"actual_id={ch_id} actual_title={ch_title!r} → 업로드를 중단합니다."
-        )
+        if expected_channel_id:
+            print(
+                f"CHANNEL_HANDLE_MISMATCH_WARN: expected_handle={expected_handle} actual_handle={ch_handle} "
+                f"(channel_id={ch_id} 일치로 통과합니다)"
+            )
+        else:
+            sys.exit(
+                f"CHANNEL_MISMATCH: expected_handle={expected_handle} actual_handle={ch_handle} "
+                f"actual_id={ch_id} actual_title={ch_title!r} → 업로드를 중단합니다."
+            )
     print(f"CHANNEL_CHECK_OK: {ch_title} ({ch_handle or 'no-handle'}, {ch_id})")
     return info
 

@@ -4,6 +4,7 @@
   python -m unittest discover -s tests -v
 (Windows 등에서 ffmpeg가 PATH에 없으면 FFMPEG_BIN 환경변수로 지정)
 """
+import contextlib
 import io
 import json
 import math
@@ -518,7 +519,7 @@ class TimelapseUnitTest(unittest.TestCase):
             res = make_timelapse.upload_to_showit("dummy.mp4", job, dry_run=False)
             self.assertTrue(res["dryRun"])
             self.assertEqual(res["reason"], "missing_showit_credentials")
-            self.assertEqual(res["targetChannelHandle"], "@ShowIt-p3f")
+            self.assertEqual(res["targetChannelHandle"], "@showit.gmcorp")
             self.assertEqual(res["targetChannelId"], "UC5YJI9-LqtowXULE0_wclvg")
             self.assertEqual(res["meta"]["status"]["privacyStatus"], "private")
             self.assertTrue(res["meta"]["status"]["containsSyntheticMedia"])
@@ -550,7 +551,7 @@ class TimelapseUnitTest(unittest.TestCase):
                 self.assertTrue(kwargs["contains_synthetic_media"])
                 self.assertEqual(kwargs["env_prefix"], "SHOWIT_YT_")
                 self.assertEqual(kwargs["expected_channel_id"], "UC5YJI9-LqtowXULE0_wclvg")
-                self.assertEqual(kwargs["expected_handle"], "@ShowIt-p3f")
+                self.assertEqual(kwargs["expected_handle"], "@showit.gmcorp")
                 self.assertTrue(kwargs["strict_channel_check"])
 
     def test_showit_dry_run_skips_upload_even_when_token_present(self):
@@ -624,7 +625,7 @@ class TimelapseUnitTest(unittest.TestCase):
         showit_payload = json.dumps({
             "items": [{
                 "id": "UC5YJI9-LqtowXULE0_wclvg",
-                "snippet": {"title": "ShowIt", "customUrl": "@showit-p3f"},
+                "snippet": {"title": "ShowIt", "customUrl": "@showit.gmcorp"},
             }]
         }).encode()
         with mock.patch.dict(os.environ, env, clear=True):
@@ -634,16 +635,44 @@ class TimelapseUnitTest(unittest.TestCase):
                     "urlopen",
                     return_value=_FakeResp(showit_payload),
                 ):
-                    res = make_timelapse.verify_showit_channel()
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        res = make_timelapse.verify_showit_channel()
         self.assertTrue(res["checked"])
         self.assertEqual(res["channel"]["id"], "UC5YJI9-LqtowXULE0_wclvg")
         self.assertEqual(res["channel"]["title"], "ShowIt")
+        self.assertEqual(res["channel"]["handle"], "@showit.gmcorp")
+        self.assertIn("CHANNEL_CHECK_OK", buf.getvalue())
+        self.assertNotIn("CHANNEL_HANDLE_MISMATCH_WARN", buf.getvalue())
 
-        # 2) 다른 채널(예: 구국열사)이면 즉시 중단
+        # 1-b) 채널 ID가 일치하면 핸들이 바뀌었더라도 경고만 남기고 통과
+        renamed_handle_payload = json.dumps({
+            "items": [{
+                "id": "UC5YJI9-LqtowXULE0_wclvg",
+                "snippet": {"title": "ShowIt", "customUrl": "@showit.future"},
+            }]
+        }).encode()
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.object(youtube_upload, "access_token", return_value="fake_tok"):
+                with mock.patch.object(
+                    youtube_upload.urllib.request,
+                    "urlopen",
+                    return_value=_FakeResp(renamed_handle_payload),
+                ):
+                    buf_warn = io.StringIO()
+                    with contextlib.redirect_stdout(buf_warn):
+                        res_renamed = make_timelapse.verify_showit_channel()
+        self.assertTrue(res_renamed["checked"])
+        self.assertEqual(res_renamed["channel"]["id"], "UC5YJI9-LqtowXULE0_wclvg")
+        self.assertEqual(res_renamed["channel"]["handle"], "@showit.future")
+        self.assertIn("CHANNEL_HANDLE_MISMATCH_WARN", buf_warn.getvalue())
+        self.assertIn("CHANNEL_CHECK_OK", buf_warn.getvalue())
+
+        # 2) 다른 채널(예: 구국열사)이면 핸들이 같아도 ID 기준으로 즉시 중단
         wrong_payload = json.dumps({
             "items": [{
                 "id": "UC_WRONG_GUGUK_CHANNEL",
-                "snippet": {"title": "구국열사", "customUrl": "@guguk"},
+                "snippet": {"title": "구국열사", "customUrl": "@showit.gmcorp"},
             }]
         }).encode()
         with mock.patch.dict(os.environ, env, clear=True):
