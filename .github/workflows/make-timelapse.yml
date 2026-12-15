@@ -20,6 +20,11 @@ on:
         required: false
         type: string
         default: ""
+      extra_clips_repo_dir:
+        description: 'Optional public GitHub repo dir for alt/replacement clips (e.g. "alpinu83/blog-drafts/main/timelapse/ep001")'
+        required: false
+        type: string
+        default: "alpinu83/blog-drafts/main/timelapse/ep001"
       dry_run:
         description: "Dry-run mode (default true: verify channel and render without uploading)"
         required: false
@@ -41,6 +46,7 @@ jobs:
       DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
       JOB_FILE: ${{ inputs.job_file || 'jobs/timelapse/ep001.json' }}
       CLIP_OVERRIDES: ${{ inputs.clip_overrides }}
+      EXTRA_CLIPS_REPO_DIR: ${{ inputs.extra_clips_repo_dir }}
       RAW_DIR: /tmp/timelapse-raw
       CLIP_DIR: /tmp/timelapse-clips
       ARTIFACT_DIR: /tmp/timelapse-artifacts
@@ -266,6 +272,50 @@ jobs:
                   copied_extras.append(orig_name)
           if copied_extras:
               print("Copied extra source clips:", ", ".join(copied_extras))
+
+          # Optional: fetch alt_*.mp4 and replacement clip_N.mp4 from public GitHub repo dir (e.g. alpinu83/blog-drafts/main/timelapse/ep001)
+          extra_repo_dir = (os.environ.get("EXTRA_CLIPS_REPO_DIR") or "").strip().strip("/")
+          repo_extras = []
+          if extra_repo_dir:
+              parts = extra_repo_dir.split("/", 3)
+              if len(parts) == 4:
+                  r_owner, r_repo, r_ref, r_path = parts
+                  api_url = f"https://api.github.com/repos/{r_owner}/{r_repo}/contents/{r_path}?ref={r_ref}"
+                  req = urllib.request.Request(api_url, headers={"User-Agent": "shorts-factory/1.0", "Accept": "application/vnd.github.v3+json"})
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      entries = json.loads(resp.read().decode("utf-8"))
+                  for ent in entries:
+                      ename = str(ent.get("name") or "")
+                      if not ename.lower().endswith(".mp4") or "_v1." in ename.lower():
+                          continue
+                      dl_url = ent.get("download_url")
+                      if not dl_url:
+                          continue
+                      dest = os.path.join(clip_dir, ename)
+                      dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "shorts-factory/1.0"})
+                      with urllib.request.urlopen(dl_req, timeout=60) as dr, open(dest, "wb") as outf:
+                          shutil.copyfileobj(dr, outf)
+                      repo_extras.append(ename)
+                      # If this replaced a slot clip (e.g. clip_4.mp4), refresh its probe entry
+                      for cp in clip_probes:
+                          if cp["name"].lower() == ename.lower():
+                              cp["orig_name"] = f"{extra_repo_dir}/{ename}"
+                              cp["bytes"] = os.path.getsize(dest)
+                              cp["sha256_12"] = hashlib.sha256(open(dest, "rb").read()).hexdigest()[:12]
+                              p = subprocess.run(
+                                  ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json", dest],
+                                  capture_output=True, text=True, check=False,
+                              )
+                              if p.returncode == 0:
+                                  info = json.loads(p.stdout or "{}")
+                                  vstream = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
+                                  cp["width"] = vstream.get("width")
+                                  cp["height"] = vstream.get("height")
+                                  cp["duration_sec"] = round(float((info.get("format") or {}).get("duration") or 0), 3)
+                                  cp["fps"] = vstream.get("r_frame_rate")
+                                  cp["valid"] = True
+                  if repo_extras:
+                      print("Downloaded extra repo clips:", ", ".join(sorted(repo_extras)))
 
           inventory = {
               "folder_id": folder_id,

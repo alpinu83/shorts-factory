@@ -97,6 +97,8 @@
       "text": "So steel legs go down to solid rock.",
       "scale": 1.3,
       "anchor_y": 0.58,
+      "source": "alt_low",
+      "source_start": 0.5,
       "callout": {
         "text": "LEGS",
         "kind": "label",
@@ -136,6 +138,8 @@
       "text": "Rooms arrive as finished modules.",
       "scale": 1.18,
       "anchor_y": 0.58,
+      "source": "alt_top",
+      "source_start": 0.5,
       "callout": {
         "text": "MODULE",
         "kind": "label",
@@ -199,6 +203,8 @@
       "text": "Inside, scientists will stay through the winter.",
       "scale": 1.3,
       "anchor_y": 0.66,
+      "source": "alt_orbit",
+      "source_start": 0.0,
       "callout": null
     },
     {
@@ -206,10 +212,7 @@
       "text": "Would you spend a winter here?",
       "scale": 1.18,
       "anchor_y": 0.5,
-      "motion": {
-        "type": "pull_out",
-        "rate_per_sec": 0.03
-      },
+      "source": "alt_orbit",
       "callout": null
     }
   ],

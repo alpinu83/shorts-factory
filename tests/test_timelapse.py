@@ -221,13 +221,23 @@ class TimelapseUnitTest(unittest.TestCase):
                 self.assertNotEqual(b["scale"], prev_scale)
             prev_scale = b["scale"]
 
-        # B: 사건 비트 2곳(clip_3 [1] beat 9 push_in 6%/s, clip_6 [3] beat 20 pull_out 3%/s)만 움직임
+        # B: 사건 비트 움직임(clip_3 [1] beat 9 push_in 6%/s; clip_6 [2]~[3]은 alt_orbit 움직임으로 대체)
         motion_beats = [(b["beat_index"], b["motion"]) for b in beats if b["motion"]]
         self.assertEqual(
             motion_beats,
             [
                 (9, {"type": "push_in", "rate_per_sec": 0.06}),
-                (20, {"type": "pull_out", "rate_per_sec": 0.03}),
+            ],
+        )
+        # 2단계 업그레이드 클립 배치 (alt_low, alt_top, alt_orbit)
+        alt_beats = [(b["beat_index"], b["source"]) for b in beats if b.get("source")]
+        self.assertEqual(
+            alt_beats,
+            [
+                (8, "alt_low"),
+                (11, "alt_top"),
+                (19, "alt_orbit"),
+                (20, "alt_orbit"),
             ],
         )
 
