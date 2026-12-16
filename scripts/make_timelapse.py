@@ -94,6 +94,13 @@ DEFAULT_DIAGRAM_DURATION_SEC = 3.0
 DEFAULT_DIAGRAM_BG_ALPHA = 212
 DIAGRAM_LABEL_FONT_SIZE = 34
 DIAGRAM_LABELS = ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF")
+DIAGRAM_VARIANT_ARCTIC = "arctic_air_gap"
+DIAGRAM_VARIANT_WINDCATCHER = "desert_windcatcher"
+DIAGRAM_VARIANTS = (DIAGRAM_VARIANT_ARCTIC, DIAGRAM_VARIANT_WINDCATCHER)
+DIAGRAM_LABELS_BY_VARIANT = {
+    DIAGRAM_VARIANT_ARCTIC: DIAGRAM_LABELS,
+    DIAGRAM_VARIANT_WINDCATCHER: ("WIND", "EARTH", "SHADE", "AIRFLOW"),
+}
 
 DEFAULT_CALLOUT_X_RATIO = 0.44
 DEFAULT_CALLOUT_Y_RATIO = 0.28  # 위쪽 하늘 자리(자막 0.18과 겹치지 않는 25~32% 구간)
@@ -442,10 +449,29 @@ def normalize_overlays(raw, beat_count=0):
         bg_alpha = int(item.get("bg_alpha", DEFAULT_DIAGRAM_BG_ALPHA))
         if bg_alpha < 100 or bg_alpha > 250:
             raise ValueError(f"overlays[{idx}].bg_alpha는 100~250 범위여야 합니다: {bg_alpha}")
+        variant = str(item.get("variant") or DIAGRAM_VARIANT_ARCTIC).strip().lower()
+        if variant not in DIAGRAM_VARIANTS:
+            raise ValueError(
+                f"overlays[{idx}].variant는 {', '.join(DIAGRAM_VARIANTS)} 중 하나여야 합니다: {variant!r}"
+            )
+        raw_labels = item.get("labels")
+        if raw_labels is not None:
+            if not isinstance(raw_labels, list) or len(raw_labels) != 4:
+                raise ValueError(f"overlays[{idx}].labels는 4개 문자열 리스트여야 합니다: {raw_labels!r}")
+            norm_labels = []
+            for li, lval in enumerate(raw_labels):
+                ltxt = " ".join(str(lval or "").split()).upper()
+                if not ltxt:
+                    raise ValueError(f"overlays[{idx}].labels[{li}]가 비어 있습니다.")
+                norm_labels.append(ltxt)
+        else:
+            norm_labels = list(DIAGRAM_LABELS_BY_VARIANT[variant])
         out.append(
             {
                 "id": oid,
                 "type": otype,
+                "variant": variant,
+                "labels": norm_labels,
                 "start_beat": start_beat,
                 "end_beat": end_beat,
                 "duration_sec": round(dur, 3),
@@ -753,6 +779,7 @@ def load_job(input_dir, job_path=None):
         "narration": narration,
         "beats": beats,
         "overlays": overlays,
+        "sound_cues": list(raw.get("sound_cues")) if isinstance(raw.get("sound_cues"), list) else [],
         "voice": voice,
         "tts_rate": tts_rate,
         "duck_db": duck_db,
@@ -1129,19 +1156,332 @@ def _segment_intersects_rect(x1, y1, x2, y2, rect):
     return t0 <= t1
 
 
+def _render_desert_windcatcher_diagram(
+    out_png,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
+    labels=None,
+):
+    """EP-002 사막 다짐흙 학교 + 바람탑(windcatcher) 9:16 단면 도해.
+
+    바람탑 꼭대기 열린 구멍으로 들어온 바람이 방을 지나 반대쪽 작은 창으로 나가는 화살표,
+    두꺼운 흙벽이 낮에 열을 머금는 표시, 넓은 지붕 그늘, 4개 한 단어 라벨(WIND·EARTH·SHADE·AIRFLOW)을 그린다.
+    """
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+
+    w = int(width)
+    h = int(height)
+    sx = w / 1080.0
+    sy = h / 1920.0
+
+    def px(x):
+        return int(round(x * sx))
+
+    def py(y):
+        return int(round(y * sy))
+
+    def pt(x, y):
+        return (px(x), py(y))
+
+    resolved_labels = [str(x).strip().upper() for x in (labels or DIAGRAM_LABELS_BY_VARIANT[DIAGRAM_VARIANT_WINDCATCHER])]
+    if len(resolved_labels) != 4:
+        resolved_labels = list(DIAGRAM_LABELS_BY_VARIANT[DIAGRAM_VARIANT_WINDCATCHER])
+    lbl_wind, lbl_earth, lbl_shade, lbl_airflow = resolved_labels
+
+    base = Image.new("RGBA", (w, h), (8, 16, 28, int(bg_alpha)))
+    fill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    label_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    fdraw = ImageDraw.Draw(fill_layer, "RGBA")
+    ldraw = ImageDraw.Draw(line_layer, "RGBA")
+    tdraw = ImageDraw.Draw(label_layer, "RGBA")
+
+    white = (248, 252, 255, 255)
+    white_soft = (225, 238, 250, 175)
+    grid_col = (190, 220, 245, 32)
+    cyan_line = (115, 224, 255, 255)
+    cool_room_fill = (115, 205, 245, 28)
+    earth_bands = (
+        (196, 132, 84, 92),
+        (166, 98, 62, 96),
+        (214, 162, 110, 82),
+        (180, 114, 72, 92),
+    )
+    desert_fill = (188, 138, 88, 42)
+    desert_hatch = (218, 172, 122, 76)
+    stone_fill = (176, 188, 202, 110)
+    roof_fill = (208, 172, 126, 86)
+    shade_fill = (15, 28, 48, 112)
+    sun_col = (255, 208, 92, 235)
+    heat_glow = (255, 148, 56, 118)
+    heat_line = (255, 178, 86, 242)
+
+    label_font_px = max(32, py(DIAGRAM_LABEL_FONT_SIZE))
+    label_font = _load_pil_font(label_font_px)
+    box_h_px = max(56, py(58))
+    pad_x_px = px(18)
+
+    # 안전영역(위 자막 0~520, 오른쪽 12% >=950, 아래 20% >=1536) 안쪽 도해 캔버스: x=68..912, y=560..1480
+    x0, y0, x1, y1 = 68, 560, 912, 1480
+
+    # 주요 건축 단면 좌표 (1080x1920 기준)
+    ground_y = 1316
+    footing_bot_y = 1344
+    soil_bot_y = 1364
+    roof_top_y, roof_bot_y = 944, 978
+    roof_x0, roof_x1 = 104, 650
+
+    # 왼쪽 두꺼운 다짐흙 벽(열 저장 + 반대쪽 작은 깊은 창)
+    wall_l_x0, wall_l_x1 = 192, 262  # 70px 두께(약 50cm 개념)
+    win_y0, win_y1 = 1104, 1168      # 작고 깊은 반대쪽 창문
+
+    # 오른쪽 바람탑(windcatcher) + 오른쪽 두꺼운 흙벽
+    tower_l_x0, tower_l_x1 = 648, 684
+    tower_r_x0, tower_r_x1 = 762, 814
+    tower_cap_y0, tower_cap_y1 = 646, 668
+    tower_open_y0, tower_open_y1 = 668, 760  # 꼭대기 열린 바람 구멍
+
+    # 4개 라벨 배치 (어떤 선·화살표·구조물도 지나가지 않는 깨끗한 자리)
+    label_specs = [
+        (lbl_wind, 774, 598),
+        (lbl_shade, 224, 814),
+        (lbl_airflow, 466, 1052),
+        (lbl_earth, 227, 1424),
+    ]
+
+    label_boxes = []
+    padded_exclude_rects = []
+    margin_px = px(12)
+    for text, lx, ly in label_specs:
+        cx, cy = pt(lx, ly)
+        tb = tdraw.textbbox((cx, cy), text, font=label_font, anchor="mm")
+        bw = max(px(124), (tb[2] - tb[0]) + 2 * pad_x_px)
+        half_w = bw // 2
+        half_h = box_h_px // 2
+        rect = (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+        label_boxes.append((text, cx, cy, rect))
+        padded_exclude_rects.append(
+            (rect[0] - margin_px, rect[1] - margin_px, rect[2] + margin_px, rect[3] + margin_px)
+        )
+
+    def _hits_any_label(ax, ay, bx, by):
+        return any(_segment_intersects_rect(ax, ay, bx, by, r) for r in padded_exclude_rects)
+
+    def _draw_striped_earth_rect(rx0, ry0, rx1, ry1, stripe_h=16):
+        y_cur = ry0
+        idx_s = 0
+        while y_cur < ry1:
+            y_nxt = min(ry1, y_cur + stripe_h)
+            fdraw.rectangle([pt(rx0, y_cur), pt(rx1, y_nxt)], fill=earth_bands[idx_s % len(earth_bands)])
+            if y_cur > ry0:
+                ldraw.line([pt(rx0 + 2, y_cur), pt(rx1 - 2, y_cur)], fill=(235, 198, 160, 120), width=max(1, px(1)))
+            y_cur = y_nxt
+            idx_s += 1
+        ldraw.rectangle([pt(rx0, ry0), pt(rx1, ry1)], outline=white, width=max(3, px(4)))
+
+    # 0) 배경 격자(라벨 상자 뒤 회피) + 모서리 브래킷
+    for gx in range(x0 + 60, x1, 60):
+        a, b = pt(gx, y0 + 16), pt(gx, y1 - 16)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    for gy in range(y0 + 60, y1, 60):
+        a, b = pt(x0 + 16, gy), pt(x1 - 16, gy)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    bracket = 26
+    for bx, by, dx, dy in (
+        (x0, y0, 1, 1),
+        (x1, y0, -1, 1),
+        (x0, y1, 1, -1),
+        (x1, y1, -1, -1),
+    ):
+        ldraw.line([pt(bx, by), pt(bx + dx * bracket, by)], fill=white_soft, width=max(2, px(3)))
+        ldraw.line([pt(bx, by), pt(bx, by + dy * bracket)], fill=white_soft, width=max(2, px(3)))
+
+    # 1) 사막 지반 + 돌/콘크리트 기초(footing)
+    fdraw.rectangle([pt(92, ground_y), pt(892, soil_bot_y)], fill=desert_fill)
+    for rx in range(118, 886, 44):
+        a, b = pt(rx, ground_y + 6), pt(max(96, rx - 24), soil_bot_y - 4)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=desert_hatch, width=max(1, px(2)))
+    ldraw.line([pt(92, ground_y), pt(892, ground_y)], fill=white, width=max(3, px(4)))
+    for fx0, fx1 in ((wall_l_x0 - 12, wall_l_x1 + 12), (tower_r_x0 - 12, tower_r_x1 + 12)):
+        fdraw.rectangle([pt(fx0, ground_y), pt(fx1, footing_bot_y)], fill=stone_fill)
+        ldraw.rectangle([pt(fx0, ground_y), pt(fx1, footing_bot_y)], outline=white_soft, width=max(2, px(3)))
+
+    # 2) 시원한 교실 실내 공간 + 간단한 책상 윤곽
+    fdraw.rectangle([pt(wall_l_x1, roof_bot_y), pt(tower_r_x0, ground_y)], fill=cool_room_fill)
+    # 책상 2개 실루엣(교실 인지용, 라벨·화살표와 무관한 바닥 구간)
+    for dx0 in (350, 490):
+        ldraw.line([pt(dx0, 1272), pt(dx0 + 84, 1272)], fill=white_soft, width=max(2, px(3)))
+        ldraw.line([pt(dx0 + 10, 1272), pt(dx0 + 10, ground_y)], fill=white_soft, width=max(2, px(2)))
+        ldraw.line([pt(dx0 + 74, 1272), pt(dx0 + 74, ground_y)], fill=white_soft, width=max(2, px(2)))
+
+    # 3) 넓은 지붕(SHADE) + 처마 아래 그늘 + 햇빛 차단 화살표
+    shade_poly = [pt(roof_x0, roof_bot_y), pt(wall_l_x0, roof_bot_y), pt(wall_l_x0, 1094), pt(122, 1068)]
+    fdraw.polygon(shade_poly, fill=shade_fill)
+    for sh_y in range(roof_bot_y + 16, 1082, 22):
+        ldraw.line([pt(roof_x0 + 14, sh_y), pt(wall_l_x0 - 6, min(1090, sh_y + 18))], fill=(140, 185, 225, 76), width=max(1, px(2)))
+
+    fdraw.rectangle([pt(roof_x0, roof_top_y), pt(roof_x1, roof_bot_y)], fill=roof_fill)
+    ldraw.rectangle([pt(roof_x0, roof_top_y), pt(roof_x1, roof_bot_y)], outline=white, width=max(3, px(4)))
+    for rx in range(roof_x0 + 28, roof_x1 - 16, 40):
+        ldraw.line([pt(rx, roof_top_y), pt(rx, roof_bot_y)], fill=white_soft, width=max(1, px(2)))
+
+    # 지붕이 막아주는 낮 햇빛 화살표 3줄 (SHADE 라벨 아래쪽에서 지붕 윗면까지만)
+    for sun_x in (148, 228, 308):
+        sx0_r, sy0_r = sun_x - 36, 868
+        sx1_r, sy1_r = sun_x + 10, roof_top_y - 10
+        ldraw.line([pt(sx0_r, sy0_r), pt(sx1_r, sy1_r)], fill=sun_col, width=max(3, px(4)))
+        ldraw.polygon(
+            [pt(sx1_r + 4, sy1_r + 6), pt(sx1_r - 12, sy1_r + 1), pt(sx1_r + 1, sy1_r - 12)],
+            fill=sun_col,
+        )
+
+    # 4) 왼쪽 두꺼운 다짐흙 벽(위/아래 분리, 가운데 작고 깊은 반대쪽 창문)
+    _draw_striped_earth_rect(wall_l_x0, roof_bot_y, wall_l_x1, win_y0)
+    _draw_striped_earth_rect(wall_l_x0, win_y1, wall_l_x1, ground_y)
+    # 창틀 선
+    ldraw.line([pt(wall_l_x0, win_y0), pt(wall_l_x1, win_y0)], fill=white, width=max(2, px(3)))
+    ldraw.line([pt(wall_l_x0, win_y1), pt(wall_l_x1, win_y1)], fill=white, width=max(2, px(3)))
+
+    # 두꺼운 흙벽 낮 열 저장 표시 (외벽 쪽 흙벽 내부에 머금은 따뜻한 주황 열 파동)
+    fdraw.rectangle([pt(wall_l_x0 + 6, win_y1 + 14), pt(wall_l_x0 + 42, ground_y - 14)], fill=heat_glow)
+    for hy in (1198, 1242, 1286):
+        # 흙벽 바깥쪽에서 들어와 벽 안쪽에 저장되는 열 파동 표시
+        wave_pts = [
+            pt(wall_l_x0 + 10, hy),
+            pt(wall_l_x0 + 19, hy - 8),
+            pt(wall_l_x0 + 28, hy + 8),
+            pt(wall_l_x0 + 37, hy),
+        ]
+        ldraw.line(wave_pts, fill=heat_line, width=max(3, px(4)))
+    # 상단 벽 내부에도 작은 열 저장 글로우
+    fdraw.rectangle([pt(wall_l_x0 + 6, roof_bot_y + 18), pt(wall_l_x0 + 38, win_y0 - 18)], fill=heat_glow)
+    for hy in (1020, 1062):
+        wave_pts = [
+            pt(wall_l_x0 + 10, hy),
+            pt(wall_l_x0 + 18, hy - 7),
+            pt(wall_l_x0 + 26, hy + 7),
+            pt(wall_l_x0 + 34, hy),
+        ]
+        ldraw.line(wave_pts, fill=heat_line, width=max(2, px(3)))
+
+    # 5) 오른쪽 바람탑(windcatcher): 꼭대기 열린 입구 + 수직 통로 + 두꺼운 오른쪽 흙벽
+    _draw_striped_earth_rect(tower_l_x0, tower_cap_y1, tower_l_x1, roof_bot_y)
+    _draw_striped_earth_rect(tower_r_x0, tower_open_y1, tower_r_x1, ground_y)
+    # 바람탑 지붕 덮개(캡)
+    fdraw.rectangle([pt(tower_l_x0 - 14, tower_cap_y0), pt(tower_r_x1 + 12, tower_cap_y1)], fill=roof_fill)
+    ldraw.rectangle([pt(tower_l_x0 - 14, tower_cap_y0), pt(tower_r_x1 + 12, tower_cap_y1)], outline=white, width=max(3, px(4)))
+    # 열린 입구 루버 표시(점선/얇은 세로 살)
+    for lx_s in (772, 794):
+        ldraw.line([pt(lx_s, tower_open_y0 + 6), pt(lx_s, tower_open_y1 - 6)], fill=white_soft, width=max(1, px(2)))
+
+    # 6) 바람 흐름 화살표 (바람탑 꼭대기 열린 구멍 → 수직 통로 아래로 → 방 가로질러 → 반대쪽 작은 창 밖으로)
+    arrow_w = max(4, px(5))
+
+    def _arrow_head_left(tip_x, tip_y, size=14):
+        ldraw.polygon(
+            [pt(tip_x, tip_y), pt(tip_x + size + 8, tip_y - size), pt(tip_x + size + 8, tip_y + size)],
+            fill=cyan_line,
+        )
+
+    def _arrow_head_down(tip_x, tip_y, size=14):
+        ldraw.polygon(
+            [pt(tip_x, tip_y), pt(tip_x - size, tip_y - size - 8), pt(tip_x + size, tip_y - size - 8)],
+            fill=cyan_line,
+        )
+
+    # 6a) 바람탑 꼭대기 열린 구멍으로 들어오는 바람 2줄
+    for wy in (698, 734):
+        ldraw.line([pt(892, wy), pt(752, wy)], fill=cyan_line, width=arrow_w)
+        _arrow_head_left(734, wy, size=11)
+
+    # 6b) 바람탑 수직 통로를 따라 아래로 내려오는 바람
+    shaft_x = (tower_l_x1 + tower_r_x0) // 2  # 723
+    ldraw.line([pt(shaft_x, 738), pt(shaft_x, 960)], fill=cyan_line, width=arrow_w)
+    _arrow_head_down(shaft_x, 976, size=12)
+    ldraw.line([pt(shaft_x, 996), pt(shaft_x, 1132)], fill=cyan_line, width=arrow_w)
+    # 부드러운 꺾임 → 실내 가로 흐름
+    ldraw.line([pt(shaft_x, 1132), pt(706, 1152), pt(676, 1158)], fill=cyan_line, width=arrow_w)
+
+    # 6c) 방을 가로지르는 주 공기 흐름 2줄 (AIRFLOW 라벨 아래 y=1142, y=1208)
+    ldraw.line([pt(676, 1158), pt(302, 1138)], fill=cyan_line, width=arrow_w)
+    _arrow_head_left(282, 1137, size=12)
+    ldraw.line([pt(698, 1178), pt(646, 1212), pt(354, 1212)], fill=cyan_line, width=arrow_w)
+    _arrow_head_left(332, 1212, size=11)
+
+    # 6d) 반대쪽 작은 창문을 통과해 바깥으로 나가는 화살표
+    win_mid_y = (win_y0 + win_y1) // 2  # 1136
+    ldraw.line([pt(wall_l_x1 + 6, win_mid_y), pt(124, win_mid_y)], fill=cyan_line, width=arrow_w)
+    _arrow_head_left(100, win_mid_y, size=13)
+
+    # EARTH 라벨 윗변에서 왼쪽 두꺼운 흙벽 밑면까지만 짧은 수직 지시선 연결(관통 없음)
+    earth_rect = label_boxes[3][3]
+    earth_cx = label_boxes[3][1]
+    wall_bot_px = py(ground_y)
+    if earth_rect[1] > wall_bot_px + px(8):
+        ldraw.line([(earth_cx, earth_rect[1] - px(2)), (earth_cx, wall_bot_px + px(2))], fill=white, width=max(2, px(3)))
+        dot_r = max(3, px(5))
+        ldraw.rectangle(
+            [(earth_cx - dot_r, wall_bot_px - dot_r // 2), (earth_cx + dot_r, wall_bot_px + dot_r)],
+            fill=white,
+        )
+
+    # 7) 최상단 레이어: 통일된 박스 스타일·단일 글자 크기(>=32px) 라벨 4개만 표시
+    border_w = max(2, px(2))
+    for text, cx, cy, rect in label_boxes:
+        tdraw.rectangle(
+            [(rect[0], rect[1]), (rect[2], rect[3])],
+            fill=LABEL_BOX_FILL_RGBA,
+            outline=LABEL_BOX_BORDER_RGBA,
+            width=border_w,
+        )
+        tdraw.text((cx, cy), text, fill=white, font=label_font, anchor="mm")
+
+    out_img = Image.alpha_composite(
+        Image.alpha_composite(Image.alpha_composite(base, fill_layer), line_layer),
+        label_layer,
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    out_img.save(out_png, format="PNG")
+    return out_png
+
+
 def render_cross_section_diagram(
     out_png,
     width=TARGET_WIDTH,
     height=TARGET_HEIGHT,
     bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
+    variant=DIAGRAM_VARIANT_ARCTIC,
+    labels=None,
 ):
     """크레딧 0, 코드로 그리는 9:16 단면 도해.
 
-    라벨은 4개만(GAP·STEEL LEGS·BEDROCK·ICE CLIFF) 동일 폰트 크기(>=32px)와 동일 박스 모양·색으로 배치하고,
-    데크 밑면~지면 사이 세로 브래킷 1개와 글자 없는 바람 화살표를 표시한다.
+    variant:
+      - 'arctic_air_gap' (기본, EP-001): GAP·STEEL LEGS·BEDROCK·ICE CLIFF + 세로 브래킷 + 바람 화살표
+      - 'desert_windcatcher' (EP-002): WIND·EARTH·SHADE·AIRFLOW + 바람탑 공기 흐름 + 두꺼운 흙벽 열 저장
     선·화살표·해칭이 어떤 라벨 상자도 지나가지 않도록 사전에 경계를 계산해 회피한다.
     """
+    norm_variant = str(variant or DIAGRAM_VARIANT_ARCTIC).strip().lower()
+    if norm_variant not in DIAGRAM_VARIANTS:
+        raise ValueError(f"지원하지 않는 단면 도해 variant입니다: {variant!r}")
+    if norm_variant == DIAGRAM_VARIANT_WINDCATCHER:
+        return _render_desert_windcatcher_diagram(
+            out_png,
+            width=width,
+            height=height,
+            bg_alpha=bg_alpha,
+            labels=labels,
+        )
+
     from PIL import Image, ImageDraw  # noqa: PLC0415
+
+    resolved_labels = [str(x).strip().upper() for x in (labels or DIAGRAM_LABELS)]
+    if len(resolved_labels) != 4:
+        resolved_labels = list(DIAGRAM_LABELS)
+    lbl_gap, lbl_legs, lbl_bedrock, lbl_cliff = resolved_labels
 
     w = int(width)
     h = int(height)
@@ -1201,10 +1541,10 @@ def render_cross_section_diagram(
 
     # 라벨 4개 배치(GAP·STEEL LEGS·BEDROCK·ICE CLIFF) — 어떤 선·화살표·구조물도 지나가지 않는 깨끗한 위치
     label_specs = [
-        ("ICE CLIFF", 742, 680),
-        ("GAP", 180, (deck_bot_y + ground_y) // 2),
-        ("STEEL LEGS", 218, 1298),
-        ("BEDROCK", 564, 1404),
+        (lbl_cliff, 742, 680),
+        (lbl_gap, 180, (deck_bot_y + ground_y) // 2),
+        (lbl_legs, 218, 1298),
+        (lbl_bedrock, 564, 1404),
     ]
 
     # 4개 라벨의 실제 박스 경계(px) 및 회피 여유 영역을 먼저 계산
@@ -2355,6 +2695,8 @@ def resolve_overlay_timings(overlays, tracks, expected_dur):
             {
                 "id": ov["id"],
                 "type": ov["type"],
+                "variant": ov.get("variant", DIAGRAM_VARIANT_ARCTIC),
+                "labels": list(ov.get("labels") or DIAGRAM_LABELS_BY_VARIANT.get(ov.get("variant", DIAGRAM_VARIANT_ARCTIC), DIAGRAM_LABELS)),
                 "start_beat": sb,
                 "end_beat": eb,
                 "start_sec": round(start_sec, 3),
@@ -3213,6 +3555,8 @@ def merge_clips(
                             width=TARGET_WIDTH,
                             height=TARGET_HEIGHT,
                             bg_alpha=ov.get("bg_alpha", DEFAULT_DIAGRAM_BG_ALPHA),
+                            variant=ov.get("variant", DIAGRAM_VARIANT_ARCTIC),
+                            labels=ov.get("labels"),
                         )
                     ov["path"] = ov_png
         elif any(line.strip() for line in narration_lines):

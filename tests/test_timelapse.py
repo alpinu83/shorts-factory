@@ -718,6 +718,8 @@ class TimelapseUnitTest(unittest.TestCase):
         self.assertNotIn("\n  push:", wf)
         self.assertNotIn("\n  pull_request:", wf)
         self.assertIn("drive_folder_id:", wf)
+        self.assertIn("required: false", wf)
+        self.assertIn("extra_clips_repo_dir", wf)
         self.assertIn("job_file:", wf)
         self.assertIn("jobs/timelapse/ep001.json", wf)
         self.assertIn("clip_overrides:", wf)
@@ -1280,6 +1282,113 @@ class TimelapseUnitTest(unittest.TestCase):
         joined = ",".join(filters)
         self.assertEqual(joined.count(f"color={make_timelapse.LABEL_BOX_FILL_FFMPEG}:t=fill"), 4)
         self.assertEqual(joined.count(f"color={make_timelapse.LABEL_BOX_BORDER_FFMPEG}:t=2"), 4)
+
+    def test_ep002_job_file_valid_with_21_beats_4_callouts_alt_clips_and_diagram(self):
+        ep002_path = os.path.join(os.path.dirname(__file__), "..", "jobs", "timelapse", "ep002.json")
+        self.assertTrue(os.path.isfile(ep002_path))
+        loaded = make_timelapse.load_job(os.path.dirname(ep002_path), job_path=ep002_path)
+        self.assertEqual(loaded["id"], "ep002")
+        self.assertEqual(loaded["title"], "Building a School From Desert Dirt | AI Concept Timelapse")
+        self.assertTrue(loaded["description"].startswith(make_timelapse.AI_DISCLAIMER_LINE))
+        self.assertIn("Rammed earth:", loaded["description"])
+        self.assertEqual(loaded["hashtags"], ["#timelapse", "#engineering", "#AIvideo", "#rammedearth"])
+        self.assertEqual(len(loaded["sound_cues"]), 6)
+        self.assertGreaterEqual(loaded["subtitle_pos_ratio"], 0.14)
+        self.assertLessEqual(loaded["subtitle_pos_ratio"], 0.20)
+        self.assertEqual(loaded["subtitle_max_chunk_sec"], 2.0)
+
+        beats = loaded["beats"]
+        self.assertEqual(len(beats), 21)
+        for c in range(7):
+            self.assertEqual(len([b for b in beats if b["clip"] == c]), 3)
+        self.assertEqual(beats[0]["text"], "These school walls are made of desert dirt.")
+        # 바람탑 위치 반영: clip_4 [1] (beat 12) 문장 교체 확인
+        self.assertEqual(beats[12]["text"], "Then a tall tower rises above the rooms.")
+        self.assertEqual(beats[-1]["text"], "Would you study in a classroom made of earth?")
+
+        # 3단계 배율 + 연속 동일 배율 금지 + 1.30 상한 확인
+        prev_scale = None
+        for b in beats:
+            self.assertIn(b["scale"], (1.0, 1.18, 1.3))
+            self.assertLessEqual(b["scale"], 1.30)
+            if prev_scale is not None:
+                self.assertNotEqual(b["scale"], prev_scale)
+            prev_scale = b["scale"]
+            wrapped = make_timelapse.wrap_subtitle_lines(b["text"], max_chars=loaded["subtitle_max_chars"])
+            self.assertGreaterEqual(len(wrapped), 1)
+            self.assertLessEqual(len(wrapped), 2)
+
+        # alt_low → clip_2 [3] (beat 8), alt_top → clip_4 [2] (beat 13), 둘 다 앞 구간(source_start=0.0)
+        alt_beats = [(b["beat_index"], b["source"], b["source_start"]) for b in beats if b.get("source")]
+        self.assertEqual(
+            alt_beats,
+            [
+                (8, "alt_low", 0.0),
+                (13, "alt_top", 0.0),
+            ],
+        )
+
+        # 화면 라벨 4개 (RAMMED EARTH, WALL ≈ 50 CM (CONCEPT), WINDCATCHER, AIR ↓)
+        callouts = [(b["clip"], b["beat_index"], b["callout"]) for b in beats if b["callout"]]
+        self.assertEqual(len(callouts), 4)
+        self.assertEqual(
+            [(c, co["display_text"], co["kind"]) for c, _, co in callouts],
+            [
+                (2, "RAMMED EARTH", "label"),
+                (3, "WALL ≈ 50 CM (CONCEPT)", "label"),
+                (4, "WINDCATCHER", "label"),
+                (4, "AIR ↓", "arrow"),
+            ],
+        )
+        sub_bounds = make_timelapse.compute_subtitle_block_bounds(
+            subtitle_pos_ratio=loaded["subtitle_pos_ratio"], line_count=2
+        )
+        for _, _, co in callouts:
+            self.assertGreaterEqual(co["duration_sec"], 1.5)
+            self.assertLessEqual(co["duration_sec"], 2.5)
+            self.assertGreaterEqual(co["y_ratio"], 0.25)
+            self.assertLessEqual(co["y_ratio"], 0.32)
+            self.assertGreater(int(round(1920 * co["y_ratio"])), sub_bounds["bottom_y"] + 20)
+            self.assertIsNotNone(co["target_y_ratio"])
+            self.assertGreater(co["target_y_ratio"], co["y_ratio"])
+
+        # 단면 도해 1장 (job JSON variant + labels)
+        self.assertEqual(len(loaded["overlays"]), 1)
+        ov = loaded["overlays"][0]
+        self.assertEqual(ov["type"], "cross_section")
+        self.assertEqual(ov["variant"], "desert_windcatcher")
+        self.assertEqual(ov["labels"], ["WIND", "EARTH", "SHADE", "AIRFLOW"])
+
+    def test_render_desert_windcatcher_diagram_from_job_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_png = os.path.join(td, "ep002_diagram.png")
+            make_timelapse.render_cross_section_diagram(
+                out_png,
+                width=1080,
+                height=1920,
+                bg_alpha=212,
+                variant="desert_windcatcher",
+                labels=["WIND", "EARTH", "SHADE", "AIRFLOW"],
+            )
+            self.assertTrue(os.path.isfile(out_png))
+            self.assertGreater(os.path.getsize(out_png), 10000)
+            from PIL import Image
+
+            with Image.open(out_png) as im:
+                self.assertEqual(im.size, (1080, 1920))
+                self.assertEqual(im.mode, "RGBA")
+                self.assertEqual(im.getpixel((50, 50))[3], 212)
+
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_overlays(
+                [{"type": "cross_section", "variant": "unknown_variant", "start_beat": 0}],
+                beat_count=5,
+            )
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_overlays(
+                [{"type": "cross_section", "variant": "desert_windcatcher", "labels": ["ONLY", "TWO"], "start_beat": 0}],
+                beat_count=5,
+            )
 
 
 @unittest.skipUnless(_has_ffmpeg(), "ffmpeg가 설치되어 있지 않아 더미 클립 합치기 시험을 건너뜀")
