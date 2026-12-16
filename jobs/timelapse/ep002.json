@@ -1,0 +1,273 @@
+{
+  "id": "ep002",
+  "title": "Building a School From Desert Dirt | AI Concept Timelapse",
+  "description": "AI-generated concept timelapse. Not a real construction project.\n\nRammed earth: damp soil is compacted in thin layers inside formwork, which is why the wall shows stripes. Thick earth walls store daytime heat and release it at night. A windcatcher tower catches wind above roof level and drives air through the rooms, a passive ventilation idea used for centuries in hot, dry regions.",
+  "hashtags": [
+    "#timelapse",
+    "#engineering",
+    "#AIvideo",
+    "#rammedearth"
+  ],
+  "sound_cues": [
+    {
+      "at": "00:00",
+      "cue": "desert wind",
+      "note": "사막 바람"
+    },
+    {
+      "at": "00:08",
+      "cue": "shovels and loader",
+      "note": "삽·로더"
+    },
+    {
+      "at": "00:16",
+      "cue": "rammer thumping rhythmically",
+      "note": "다짐기 쿵쿵(반복)"
+    },
+    {
+      "at": "00:32",
+      "cue": "metal scaffolding clanks",
+      "note": "비계 쇠 소리"
+    },
+    {
+      "at": "00:40",
+      "cue": "wooden mallet taps",
+      "note": "나무 망치"
+    },
+    {
+      "at": "00:48",
+      "cue": "evening insects and wind",
+      "note": "저녁 벌레 소리·바람"
+    }
+  ],
+  "zoom_tiers": [
+    1.0,
+    1.18,
+    1.3
+  ],
+  "anchor_y_tiers": [
+    0.35,
+    0.5,
+    0.62
+  ],
+  "overlays": [
+    {
+      "id": "windcatcher_diagram",
+      "type": "cross_section",
+      "variant": "desert_windcatcher",
+      "labels": [
+        "WIND",
+        "EARTH",
+        "SHADE",
+        "AIRFLOW"
+      ],
+      "start_beat": 15,
+      "end_beat": 16,
+      "duration_sec": 2.8,
+      "bg_alpha": 212
+    }
+  ],
+  "beats": [
+    {
+      "clip": 0,
+      "text": "These school walls are made of desert dirt.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "Why not just use concrete out here?",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "First, the crew strips and sieves the earth.",
+      "scale": 1.3,
+      "anchor_y": 0.66,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "Out here, cement and water must be trucked in.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "And thin walls turn rooms into ovens by noon.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "So only the footing gets stone and concrete.",
+      "scale": 1.3,
+      "anchor_y": 0.66,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "The rest is earth, packed in thin layers.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "Each layer is pounded until it is dense and hard.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "That is why the walls look striped.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "source": "alt_low",
+      "source_start": 0.0,
+      "callout": {
+        "text": "RAMMED EARTH",
+        "kind": "label",
+        "x_ratio": 0.66,
+        "y_ratio": 0.26,
+        "target_y_ratio": 0.74,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Why make the walls so thick?",
+      "scale": 1.18,
+      "anchor_y": 0.62,
+      "motion": {
+        "type": "push_in",
+        "rate_per_sec": 0.06
+      },
+      "callout": {
+        "text": "WALL ≈ 50 cm (concept)",
+        "kind": "label",
+        "x_ratio": 0.4,
+        "y_ratio": 0.26,
+        "target_y_ratio": 0.76,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Thick earth soaks up heat all day,",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 3,
+      "text": "and gives it back during the cold night.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "Then a tall tower rises above the rooms.",
+      "scale": 1.18,
+      "anchor_y": 0.35,
+      "callout": {
+        "text": "WINDCATCHER",
+        "kind": "label",
+        "x_ratio": 0.71,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.45,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 4,
+      "text": "It catches the breeze high above the sand,",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "source": "alt_top",
+      "source_start": 0.0,
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "and sends moving air down through the rooms.",
+      "scale": 1.3,
+      "anchor_y": 0.35,
+      "callout": {
+        "text": "AIR ↓",
+        "kind": "arrow",
+        "direction": "down",
+        "x_ratio": 0.78,
+        "y_ratio": 0.25,
+        "target_y_ratio": 0.56,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 5,
+      "text": "A wide roof keeps the sun off the walls.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Small, deep windows let in light, not heat.",
+      "scale": 1.18,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "The courtyard tree will add shade over time.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Desks arrive and the doors go in.",
+      "scale": 1.0,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Built from dirt, cooled by the wind.",
+      "scale": 1.18,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Would you study in a classroom made of earth?",
+      "scale": 1.3,
+      "anchor_y": 0.5,
+      "callout": null
+    }
+  ],
+  "voice": "en-US-AndrewNeural",
+  "tts_rate": "-8%",
+  "duck_db": -12.0,
+  "max_narration_speed": 1.15,
+  "subtitle_max_chars": 32,
+  "subtitle_pos_ratio": 0.15,
+  "subtitle_max_chunk_sec": 2.0,
+  "punch_scale": 1.18,
+  "beat_gap_max_sec": 0.15,
+  "clip_boundary_gap_max_sec": 0.2,
+  "tail_silence_max_sec": 0.4,
+  "loop": true,
+  "crossfade_sec": 0.15,
+  "loop_fade_sec": 0.5,
+  "loop_mode": "crossfade",
+  "max_duration_sec": 60.0,
+  "category_id": "28"
+}

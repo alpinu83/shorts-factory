@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Google Drive public folder ID containing clip_0~6.mp4"
-        required: true
+        description: "Optional Google Drive public folder ID containing clip_0~6.mp4 (leave empty for repo-only episodes; defaults to EP-001 Drive folder when job_file is jobs/timelapse/ep001.json)"
+        required: false
         type: string
-        default: "1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
+        default: ""
       job_file:
         description: "Job JSON path in repo"
         required: false
@@ -97,23 +97,36 @@ jobs:
               f.write("\n".join(lines) + "\n\n")
           PY
 
-      - name: Download clips from public Google Drive folder (free, keyless)
+      - name: Download clips from public Google Drive folder and/or GitHub repo (free, keyless)
         run: |
           set -euo pipefail
           rm -rf "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
           mkdir -p "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
 
-          if [ -z "${DRIVE_FOLDER_ID:-}" ]; then
-            echo "ERROR: drive_folder_id input is required." >&2
+          if [ "${DRIVE_FOLDER_ID:-}" = "none" ] || [ "${DRIVE_FOLDER_ID:-}" = "-" ]; then
+            DRIVE_FOLDER_ID=""
+          fi
+          if [ -z "${DRIVE_FOLDER_ID:-}" ] && [ "${JOB_FILE}" = "jobs/timelapse/ep001.json" ]; then
+            DRIVE_FOLDER_ID="1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
+            echo "Using default EP-001 Google Drive folder: $DRIVE_FOLDER_ID"
+          fi
+          export DRIVE_FOLDER_ID
+
+          if [ -z "${DRIVE_FOLDER_ID:-}" ] && [ -z "${EXTRA_CLIPS_REPO_DIR:-}" ]; then
+            echo "ERROR: at least one of drive_folder_id or extra_clips_repo_dir input is required." >&2
             exit 1
           fi
 
-          echo "Downloading public Drive folder: $DRIVE_FOLDER_ID"
-          set +e
-          gdown --folder "https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}" -O "$RAW_DIR"
-          GDOWN_RC=$?
-          set -e
-          echo "gdown --folder exit code: $GDOWN_RC"
+          if [ -n "${DRIVE_FOLDER_ID:-}" ]; then
+            echo "Downloading public Drive folder: $DRIVE_FOLDER_ID"
+            set +e
+            gdown --folder "https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}" -O "$RAW_DIR"
+            GDOWN_RC=$?
+            set -e
+            echo "gdown --folder exit code: $GDOWN_RC"
+          else
+            echo "drive_folder_id is empty; skipping Google Drive download and fetching clips from extra_clips_repo_dir=${EXTRA_CLIPS_REPO_DIR}"
+          fi
 
           python3 - <<'PY'
           import hashlib
@@ -129,7 +142,8 @@ jobs:
           sys.path.insert(0, "scripts")
           import make_timelapse
 
-          folder_id = os.environ["DRIVE_FOLDER_ID"].strip()
+          folder_id = (os.environ.get("DRIVE_FOLDER_ID") or "").strip()
+          extra_repo_dir = (os.environ.get("EXTRA_CLIPS_REPO_DIR") or "").strip().strip("/")
           clip_overrides_raw = os.environ.get("CLIP_OVERRIDES", "").strip()
           overrides = make_timelapse.parse_clip_overrides(clip_overrides_raw)
           raw_dir = os.environ["RAW_DIR"]
@@ -157,14 +171,51 @@ jobs:
                       h.update(chunk)
               return h.hexdigest()[:length]
 
-          files = scan_files(raw_dir)
+          def probe_clip(dest, target_name, source_name, orig_name):
+              sz = os.path.getsize(dest)
+              digest = sha256_prefix(dest) if sz > 0 else None
+              probe = {
+                  "name": target_name,
+                  "source_name": source_name,
+                  "orig_name": orig_name,
+                  "bytes": sz,
+                  "sha256_12": digest,
+              }
+              p = subprocess.run(
+                  [
+                      "ffprobe", "-v", "error", "-print_format", "json",
+                      "-show_format", "-show_streams", dest,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if p.returncode == 0:
+                  data = json.loads(p.stdout)
+                  streams = data.get("streams", [])
+                  vs = next((s for s in streams if s.get("codec_type") == "video"), None)
+                  as_ = next((s for s in streams if s.get("codec_type") == "audio"), None)
+                  dur = (vs or {}).get("duration") or data.get("format", {}).get("duration")
+                  probe.update({
+                      "valid": vs is not None and dur is not None,
+                      "width": int(vs["width"]) if vs else None,
+                      "height": int(vs["height"]) if vs else None,
+                      "duration_sec": round(float(dur), 3) if dur is not None else None,
+                      "fps": (vs or {}).get("r_frame_rate"),
+                      "has_audio": as_ is not None,
+                  })
+              else:
+                  probe["valid"] = False
+                  probe["error"] = p.stderr[-240:]
+              return probe
+
+          files = scan_files(raw_dir) if folder_id else []
           mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
           present_nonempty = {fn.lower() for fn, _, sz in mp4s if sz > 0}
-          missing_sources = sorted(required_sources - present_nonempty)
+          missing_sources = sorted(required_sources - present_nonempty) if folder_id else []
 
-          # Fallback: scrape embeddedfolderview if any required clip was not downloaded by gdown --folder
+          # Fallback: scrape embeddedfolderview if Drive folder was requested and any required clip was missed by gdown --folder
           fallback_notes = []
-          if missing_sources:
+          if folder_id and missing_sources:
               fallback_notes.append(f"missing after gdown --folder: {', '.join(missing_sources)}")
               url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
               try:
@@ -200,9 +251,10 @@ jobs:
               files = scan_files(raw_dir)
               mp4s = [f for f in files if f[0].lower().endswith(".mp4")]
 
-          print("All downloaded files:")
-          for fn, full, sz in files:
-              print(f"  - {fn} ({sz:,} bytes) [{full}]")
+          if files:
+              print("All Drive downloaded files:")
+              for fn, full, sz in files:
+                  print(f"  - {fn} ({sz:,} bytes) [{full}]")
           for note in fallback_notes:
               print(f"  [fallback] {note}")
 
@@ -214,56 +266,19 @@ jobs:
               if fn.lower() not in by_lower and sz > 0:
                   by_lower[fn.lower()] = (fn, full, sz, digest)
 
-          matched = []
-          missing = []
-          clip_probes = []
+          slot_probes_by_name = {}
           for target_name, source_name in slot_sources:
               key = source_name.lower()
               if key in by_lower:
-                  orig_name, full, sz, digest = by_lower[key]
+                  orig_name, full, _, _ = by_lower[key]
                   dest = os.path.join(clip_dir, target_name)
                   shutil.copy2(full, dest)
-                  probe = {
-                      "name": target_name,
-                      "source_name": source_name,
-                      "orig_name": orig_name,
-                      "bytes": sz,
-                      "sha256_12": digest,
-                  }
-                  p = subprocess.run(
-                      [
-                          "ffprobe", "-v", "error", "-print_format", "json",
-                          "-show_format", "-show_streams", dest,
-                      ],
-                      capture_output=True,
-                      text=True,
-                  )
-                  if p.returncode == 0:
-                      data = json.loads(p.stdout)
-                      streams = data.get("streams", [])
-                      vs = next((s for s in streams if s.get("codec_type") == "video"), None)
-                      as_ = next((s for s in streams if s.get("codec_type") == "audio"), None)
-                      dur = (vs or {}).get("duration") or data.get("format", {}).get("duration")
-                      probe.update({
-                          "valid": vs is not None and dur is not None,
-                          "width": int(vs["width"]) if vs else None,
-                          "height": int(vs["height"]) if vs else None,
-                          "duration_sec": round(float(dur), 3) if dur is not None else None,
-                          "fps": (vs or {}).get("r_frame_rate"),
-                          "has_audio": as_ is not None,
-                      })
-                  else:
-                      probe["valid"] = False
-                      probe["error"] = p.stderr[-240:]
-                  matched.append(target_name)
-                  clip_probes.append(probe)
-              else:
-                  missing.append(f"{target_name} (source: {source_name})")
+                  slot_probes_by_name[target_name] = probe_clip(dest, target_name, source_name, orig_name)
 
-          # Copy any extra alt_*.mp4 / non-slot mp4s (e.g. alt_low.mp4) into CLIP_DIR for beats[].source
+          # Copy any extra alt_*.mp4 / non-slot mp4s from Drive into CLIP_DIR for beats[].source
           slot_target_lowers = {t.lower() for t, _ in slot_sources}
           copied_extras = []
-          for fn_lower, (orig_name, full, sz, digest) in sorted(by_lower.items()):
+          for fn_lower, (orig_name, full, _, _) in sorted(by_lower.items()):
               if fn_lower in slot_target_lowers:
                   continue
               dest = os.path.join(clip_dir, orig_name)
@@ -271,61 +286,82 @@ jobs:
                   shutil.copy2(full, dest)
                   copied_extras.append(orig_name)
           if copied_extras:
-              print("Copied extra source clips:", ", ".join(copied_extras))
+              print("Copied extra Drive source clips:", ", ".join(copied_extras))
 
-          # Optional: fetch alt_*.mp4 and replacement clip_N.mp4 from public GitHub repo dir (e.g. alpinu83/blog-drafts/main/timelapse/ep001)
-          extra_repo_dir = (os.environ.get("EXTRA_CLIPS_REPO_DIR") or "").strip().strip("/")
+          # Optional (or primary when drive_folder_id is empty): fetch clip_0~6.mp4 and alt_*.mp4 from public GitHub repo dir
           repo_extras = []
           if extra_repo_dir:
               parts = extra_repo_dir.split("/", 3)
-              if len(parts) == 4:
-                  r_owner, r_repo, r_ref, r_path = parts
-                  extra_clone = "/tmp/timelapse-extra-repo"
-                  shutil.rmtree(extra_clone, ignore_errors=True)
-                  subprocess.run(
-                      ["git", "clone", "--depth", "1", "--branch", r_ref, "--filter=blob:none", "--sparse",
-                       f"https://github.com/{r_owner}/{r_repo}.git", extra_clone],
-                      check=True,
+              if len(parts) != 4:
+                  raise ValueError(
+                      f"extra_clips_repo_dir must be 'owner/repo/ref/path', got: {extra_repo_dir!r}"
                   )
-                  subprocess.run(["git", "-C", extra_clone, "sparse-checkout", "set", r_path], check=True)
-                  src_dir = os.path.join(extra_clone, r_path)
-                  if os.path.isdir(src_dir):
-                      for ename in sorted(os.listdir(src_dir)):
-                          if not ename.lower().endswith(".mp4") or "_v1." in ename.lower():
-                              continue
-                          src_f = os.path.join(src_dir, ename)
-                          if not os.path.isfile(src_f):
-                              continue
-                          dest = os.path.join(clip_dir, ename)
-                          shutil.copy2(src_f, dest)
-                          repo_extras.append(ename)
-                          # If this replaced a slot clip (e.g. clip_4.mp4), refresh its probe entry
-                          for cp in clip_probes:
-                              if cp["name"].lower() == ename.lower():
-                                  cp["orig_name"] = f"{extra_repo_dir}/{ename}"
-                                  cp["bytes"] = os.path.getsize(dest)
-                                  cp["sha256_12"] = hashlib.sha256(open(dest, "rb").read()).hexdigest()[:12]
-                                  p = subprocess.run(
-                                      ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json", dest],
-                                      capture_output=True, text=True, check=False,
-                                  )
-                                  if p.returncode == 0:
-                                      info = json.loads(p.stdout or "{}")
-                                      vstream = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
-                                      cp["width"] = vstream.get("width")
-                                      cp["height"] = vstream.get("height")
-                                      cp["duration_sec"] = round(float((info.get("format") or {}).get("duration") or 0), 3)
-                                      cp["fps"] = vstream.get("r_frame_rate")
-                                      cp["valid"] = True
-                  if repo_extras:
-                      print("Downloaded extra repo clips:", ", ".join(sorted(repo_extras)))
+              r_owner, r_repo, r_ref, r_path = parts
+              extra_clone = "/tmp/timelapse-extra-repo"
+              shutil.rmtree(extra_clone, ignore_errors=True)
+              subprocess.run(
+                  ["git", "clone", "--depth", "1", "--branch", r_ref, "--filter=blob:none", "--sparse",
+                   f"https://github.com/{r_owner}/{r_repo}.git", extra_clone],
+                  check=True,
+              )
+              subprocess.run(["git", "-C", extra_clone, "sparse-checkout", "set", r_path], check=True)
+              src_dir = os.path.join(extra_clone, r_path)
+              repo_by_lower = {}
+              if os.path.isdir(src_dir):
+                  for ename in sorted(os.listdir(src_dir)):
+                      if not ename.lower().endswith(".mp4") or "_v1." in ename.lower():
+                          continue
+                      src_f = os.path.join(src_dir, ename)
+                      if not os.path.isfile(src_f) or os.path.getsize(src_f) <= 0:
+                          continue
+                      repo_by_lower[ename.lower()] = (ename, src_f)
+                      sz = os.path.getsize(src_f)
+                      all_mp4_details.append({
+                          "name": f"{extra_repo_dir}/{ename}",
+                          "bytes": sz,
+                          "sha256_12": sha256_prefix(src_f),
+                      })
+              # Populate or override slot clips (clip_0.mp4 ~ clip_6.mp4) from repo dir
+              used_repo_keys = set()
+              for target_name, source_name in slot_sources:
+                  key = source_name.lower()
+                  if key in repo_by_lower:
+                      ename, src_f = repo_by_lower[key]
+                      dest = os.path.join(clip_dir, target_name)
+                      shutil.copy2(src_f, dest)
+                      slot_probes_by_name[target_name] = probe_clip(
+                          dest, target_name, source_name, f"{extra_repo_dir}/{ename}"
+                      )
+                      repo_extras.append(ename)
+                      used_repo_keys.add(key)
+              # Copy remaining non-slot mp4s (e.g. alt_low.mp4, alt_top.mp4) into CLIP_DIR
+              for key, (ename, src_f) in sorted(repo_by_lower.items()):
+                  if key in used_repo_keys:
+                      continue
+                  dest = os.path.join(clip_dir, ename)
+                  shutil.copy2(src_f, dest)
+                  repo_extras.append(ename)
+              if repo_extras:
+                  print("Downloaded repo clips:", ", ".join(sorted(set(repo_extras))))
 
+          matched = []
+          missing = []
+          clip_probes = []
+          for target_name, source_name in slot_sources:
+              if target_name in slot_probes_by_name:
+                  matched.append(target_name)
+                  clip_probes.append(slot_probes_by_name[target_name])
+              else:
+                  missing.append(f"{target_name} (source: {source_name})")
+
+          source_label = folder_id or extra_repo_dir
           inventory = {
               "folder_id": folder_id,
+              "extra_clips_repo_dir": extra_repo_dir,
               "clip_overrides": overrides,
-              "total_files_downloaded": len(files),
-              "total_mp4_downloaded": len(mp4s),
-              "all_mp4_names": [fn for fn, _, _ in mp4s],
+              "total_files_downloaded": len(files) + len(repo_extras),
+              "total_mp4_downloaded": len(mp4s) + len(repo_extras),
+              "all_mp4_names": [d["name"] for d in all_mp4_details],
               "all_mp4_details": all_mp4_details,
               "slot_mapping": {t: s for t, s in slot_sources},
               "matched_expected_clips": matched,
@@ -338,8 +374,10 @@ jobs:
 
           override_desc = ", ".join(f"{k}={v}" for k, v in sorted(overrides.items())) if overrides else "none"
           lines = [
-              f"## Clip Download Inventory (`{folder_id}`)",
+              f"## Clip Download Inventory (`{source_label}`)",
               "",
+              f"- Drive folder ID: `{folder_id or 'none (repo-only)'}`",
+              f"- Extra clips repo dir: `{extra_repo_dir or 'none'}`",
               f"- Clip overrides: `{override_desc}`",
               f"- Matched slots (`clip_0.mp4`~`clip_6.mp4`): **{len(matched)} / {make_timelapse.CLIP_COUNT}**",
               f"- Missing: `{', '.join(missing) if missing else 'none'}`",
@@ -547,7 +585,7 @@ jobs:
               sc = float(seg.get("punch_scale", 1.0))
               ay = seg.get("anchor_y")
               mid = round(min(max(0.1, (float(seg["start_sec"]) + float(seg["end_sec"])) * 0.5), max(0.1, total_dur - 0.2)), 2)
-              if bi in (8, 12, 13, 14, 15, 16, 17):
+              if bi in (8, 12, 13, 14, 15, 16, 17, 20):
                   bname = f"beat_{bi:02d}.png"
                   grab_frame(mp4_path, mid, os.path.join(artifact_dir, "previews", bname))
                   beat_captures[bname] = {"ts": mid, "beat_index": bi, "scale": sc, "anchor_y": ay}
