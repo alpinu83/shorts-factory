@@ -152,9 +152,9 @@
       "callout": {
         "text": "WALL ≈ 50 cm (concept)",
         "kind": "label",
-        "x_ratio": 0.45,
+        "x_ratio": 0.4,
         "y_ratio": 0.26,
-        "target_y_ratio": 0.63,
+        "target_y_ratio": 0.76,
         "duration_sec": 1.8
       }
     },
@@ -180,9 +180,9 @@
       "callout": {
         "text": "WINDCATCHER",
         "kind": "label",
-        "x_ratio": 0.62,
+        "x_ratio": 0.71,
         "y_ratio": 0.25,
-        "target_y_ratio": 0.4,
+        "target_y_ratio": 0.45,
         "duration_sec": 1.8
       }
     },
@@ -204,9 +204,9 @@
         "text": "AIR ↓",
         "kind": "arrow",
         "direction": "down",
-        "x_ratio": 0.63,
+        "x_ratio": 0.78,
         "y_ratio": 0.25,
-        "target_y_ratio": 0.5,
+        "target_y_ratio": 0.56,
         "duration_sec": 1.8
       }
     },

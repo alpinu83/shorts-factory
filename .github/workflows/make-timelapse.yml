@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       drive_folder_id:
-        description: "Optional Google Drive public folder ID containing clip_0~6.mp4 (leave empty to fetch clip_0~6.mp4 from extra_clips_repo_dir)"
+        description: "Optional Google Drive public folder ID containing clip_0~6.mp4 (leave empty for repo-only episodes; defaults to EP-001 Drive folder when job_file is jobs/timelapse/ep001.json)"
         required: false
         type: string
-        default: "1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
+        default: ""
       job_file:
         description: "Job JSON path in repo"
         required: false
@@ -102,6 +102,15 @@ jobs:
           set -euo pipefail
           rm -rf "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
           mkdir -p "$RAW_DIR" "$CLIP_DIR" "$ARTIFACT_DIR"
+
+          if [ "${DRIVE_FOLDER_ID:-}" = "none" ] || [ "${DRIVE_FOLDER_ID:-}" = "-" ]; then
+            DRIVE_FOLDER_ID=""
+          fi
+          if [ -z "${DRIVE_FOLDER_ID:-}" ] && [ "${JOB_FILE}" = "jobs/timelapse/ep001.json" ]; then
+            DRIVE_FOLDER_ID="1KF9H39gJF1E9BOgb0AIrkH6jWLOywWnA"
+            echo "Using default EP-001 Google Drive folder: $DRIVE_FOLDER_ID"
+          fi
+          export DRIVE_FOLDER_ID
 
           if [ -z "${DRIVE_FOLDER_ID:-}" ] && [ -z "${EXTRA_CLIPS_REPO_DIR:-}" ]; then
             echo "ERROR: at least one of drive_folder_id or extra_clips_repo_dir input is required." >&2
