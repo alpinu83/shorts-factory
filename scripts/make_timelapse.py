@@ -77,6 +77,14 @@ DEFAULT_ANCHOR_Y_TIERS = (0.50, 0.58, 0.66)
 MIN_ANCHOR_Y = 0.20
 MAX_ANCHOR_Y = 0.85
 MAX_MOTION_RATE_PER_SEC = 0.12
+MOTION_TYPES = ("push_in", "pull_out", "pan_left", "pan_right", "hold")
+DEFAULT_PAN_RATE_PER_SEC = 0.04
+MIN_PAN_SCALE = 1.12
+
+DEFAULT_OPENING = "ground"
+OPENING_MODES = ("ground", "preview_end")
+OPENING_PREVIEW_SEC = 1.0
+VARIETY_WARN_THRESHOLD = 2
 
 DEFAULT_SUBTITLE_MAX_CHUNK_SEC = 2.0
 MIN_SUBTITLE_MAX_CHUNK_SEC = 0.8
@@ -92,6 +100,12 @@ MAX_TAIL_SILENCE_MAX_SEC = 2.00
 MAX_CLIP_TIMELAPSE_SPEED = 1.45
 DEFAULT_DIAGRAM_DURATION_SEC = 3.0
 DEFAULT_DIAGRAM_BG_ALPHA = 212
+DEFAULT_OVERLAY_LAYOUT = "full"
+OVERLAY_LAYOUTS = ("full", "inset", "split", "reveal_end")
+DEFAULT_SPLIT_AXIS = "vertical"
+SPLIT_AXES = ("vertical", "horizontal")
+INSET_WIDTH_RATIO = 0.42
+REVEAL_END_SLIDE_SEC = 0.45
 DIAGRAM_LABEL_FONT_SIZE = 34
 DIAGRAM_LABELS = ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF")
 DIAGRAM_VARIANT_ARCTIC = "arctic_air_gap"
@@ -382,7 +396,7 @@ def normalize_callout(raw, beat_idx=0):
 
 
 def normalize_motion(raw, beat_idx=0):
-    """사건 비트용 느린 당기기/물러나기(motion) 설정 검증 및 정규화."""
+    """사건 비트용 카메라 움직임(push_in/pull_out/pan_left/pan_right/hold) 설정 검증 및 정규화."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -390,11 +404,22 @@ def normalize_motion(raw, beat_idx=0):
     mtype = str(raw.get("type") or "none").strip().lower()
     if mtype in ("", "none", "static"):
         return None
-    if mtype not in ("push_in", "pull_out"):
+    if mtype not in MOTION_TYPES:
         raise ValueError(
-            f"beats[{beat_idx}].motion.type은 'push_in', 'pull_out', 'none' 중 하나여야 합니다: {mtype!r}"
+            f"beats[{beat_idx}].motion.type은 {', '.join(MOTION_TYPES)}, 'none' 중 하나여야 합니다: {mtype!r}"
         )
-    default_rate = 0.06 if mtype == "push_in" else 0.03
+    if mtype == "hold":
+        if raw.get("rate_per_sec") is not None:
+            rate_val = float(raw["rate_per_sec"])
+            if abs(rate_val) > 1e-6:
+                raise ValueError(
+                    f"beats[{beat_idx}].motion.type='hold'는 rate_per_sec가 0이어야 합니다: {rate_val}"
+                )
+        return {"type": "hold", "rate_per_sec": 0.0}
+    if mtype in ("pan_left", "pan_right"):
+        default_rate = DEFAULT_PAN_RATE_PER_SEC
+    else:
+        default_rate = 0.06 if mtype == "push_in" else 0.03
     rate = float(raw.get("rate_per_sec", default_rate))
     if rate <= 0.0 or rate > MAX_MOTION_RATE_PER_SEC:
         raise ValueError(
@@ -420,7 +445,7 @@ def normalize_source_name(raw, beat_idx=0):
 
 
 def normalize_overlays(raw, beat_count=0):
-    """단면 도해 등 코드 생성 전체화면 오버레이 목록 검증 및 정규화."""
+    """단면 도해 등 코드 생성 오버레이 목록 검증 및 정규화 (layout: full/inset/split/reveal_end)."""
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -432,17 +457,33 @@ def normalize_overlays(raw, beat_count=0):
         otype = str(item.get("type") or "cross_section").strip().lower()
         if otype not in ("cross_section",):
             raise ValueError(f"overlays[{idx}].type이 지원되지 않습니다: {otype!r}")
+        layout = str(item.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+        if layout not in OVERLAY_LAYOUTS:
+            raise ValueError(
+                f"overlays[{idx}].layout은 {', '.join(OVERLAY_LAYOUTS)} 중 하나여야 합니다: {layout!r}"
+            )
+        raw_axis = str(item.get("split_axis") or item.get("direction") or DEFAULT_SPLIT_AXIS).strip().lower()
+        axis_aliases = {"top_bottom": "vertical", "left_right": "horizontal"}
+        split_axis = axis_aliases.get(raw_axis, raw_axis)
+        if split_axis not in SPLIT_AXES:
+            raise ValueError(
+                f"overlays[{idx}].split_axis는 {', '.join(SPLIT_AXES)} 중 하나여야 합니다: {raw_axis!r}"
+            )
         oid = str(item.get("id") or f"{otype}_{idx + 1}").strip()
         start_beat = item.get("start_beat")
         end_beat = item.get("end_beat", start_beat)
-        if isinstance(start_beat, bool) or not isinstance(start_beat, int):
-            raise ValueError(f"overlays[{idx}].start_beat는 정수여야 합니다: {start_beat!r}")
-        if isinstance(end_beat, bool) or not isinstance(end_beat, int):
-            raise ValueError(f"overlays[{idx}].end_beat는 정수여야 합니다: {end_beat!r}")
-        if beat_count > 0 and (start_beat < 0 or end_beat >= beat_count or end_beat < start_beat):
-            raise ValueError(
-                f"overlays[{idx}] beat 범위({start_beat}~{end_beat})가 beats 수({beat_count})를 벗어났습니다."
-            )
+        if layout == "reveal_end" and start_beat is None:
+            start_beat = None
+            end_beat = None
+        else:
+            if isinstance(start_beat, bool) or not isinstance(start_beat, int):
+                raise ValueError(f"overlays[{idx}].start_beat는 정수여야 합니다: {start_beat!r}")
+            if isinstance(end_beat, bool) or not isinstance(end_beat, int):
+                raise ValueError(f"overlays[{idx}].end_beat는 정수여야 합니다: {end_beat!r}")
+            if beat_count > 0 and (start_beat < 0 or end_beat >= beat_count or end_beat < start_beat):
+                raise ValueError(
+                    f"overlays[{idx}] beat 범위({start_beat}~{end_beat})가 beats 수({beat_count})를 벗어났습니다."
+                )
         dur = float(item.get("duration_sec", DEFAULT_DIAGRAM_DURATION_SEC))
         if dur < 0.5 or dur > 10.0:
             raise ValueError(f"overlays[{idx}].duration_sec는 0.5~10.0초 범위여야 합니다: {dur}")
@@ -470,6 +511,8 @@ def normalize_overlays(raw, beat_count=0):
             {
                 "id": oid,
                 "type": otype,
+                "layout": layout,
+                "split_axis": split_axis,
                 "variant": variant,
                 "labels": norm_labels,
                 "start_beat": start_beat,
@@ -683,6 +726,10 @@ def load_job(input_dir, job_path=None):
     if loop_mode not in ("crossfade", "fade"):
         raise ValueError("loop_mode는 'crossfade' 또는 'fade'여야 합니다.")
 
+    opening = str(raw.get("opening") or DEFAULT_OPENING).strip().lower()
+    if opening not in OPENING_MODES:
+        raise ValueError(f"opening은 {', '.join(OPENING_MODES)} 중 하나여야 합니다: {opening!r}")
+
     narration = normalize_narration(raw.get("narration"))
     beats = normalize_beats(raw.get("beats"))
     overlays = normalize_overlays(raw.get("overlays"), beat_count=len(beats))
@@ -794,12 +841,154 @@ def load_job(input_dir, job_path=None):
         "clip_boundary_gap_max_sec": clip_boundary_gap_max_sec,
         "tail_silence_max_sec": tail_silence_max_sec,
         "loop": bool(raw.get("loop", True)),
+        "opening": opening,
         "crossfade_sec": crossfade,
         "loop_fade_sec": loop_fade,
         "loop_mode": loop_mode,
         "max_duration_sec": max_dur,
         "category_id": str(raw.get("category_id") or DEFAULT_CATEGORY_ID).strip(),
         "_job_path": path,
+    }
+
+
+def _natural_sort_key(text):
+    """파일명 자연 정렬 키 (ep009.json < ep010.json)."""
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(text))]
+
+
+def find_previous_episode_json(job_path):
+    """같은 폴더의 타임랩스 job JSON 중 직전 편 JSON 경로를 찾아 반환(없으면 None)."""
+    if not job_path:
+        return None
+    abs_target = os.path.abspath(job_path)
+    folder = os.path.dirname(abs_target)
+    if not os.path.isdir(folder):
+        return None
+
+    candidates = []
+    for fname in os.listdir(folder):
+        if not fname.lower().endswith(".json"):
+            continue
+        full = os.path.abspath(os.path.join(folder, fname))
+        if not os.path.isfile(full):
+            continue
+        if full == abs_target:
+            candidates.append(full)
+            continue
+        try:
+            with open(full, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(data, dict) and data.get("title") and (
+            isinstance(data.get("beats"), list) or isinstance(data.get("narration"), list)
+        ):
+            candidates.append(full)
+
+    candidates.sort(key=lambda p: _natural_sort_key(os.path.basename(p)))
+    try:
+        idx = candidates.index(abs_target)
+    except ValueError:
+        return None
+    return candidates[idx - 1] if idx > 0 else None
+
+
+def extract_variety_signature(job):
+    """다양성 점검용 4개 연출 지표(도해 layout, 도해 시작 clip, 시점 클립 자리, opening) 추출."""
+    beats = job.get("beats") or []
+    overlays = job.get("overlays") or []
+
+    overlay_layouts = tuple(
+        str(ov.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+        for ov in overlays
+    )
+
+    overlay_start_clips = []
+    max_clip = max((int(b["clip"]) for b in beats if isinstance(b.get("clip"), int)), default=CLIP_COUNT - 1)
+    for ov in overlays:
+        sb = ov.get("start_beat")
+        if isinstance(sb, int) and 0 <= sb < len(beats):
+            overlay_start_clips.append(int(beats[sb]["clip"]))
+        elif str(ov.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower() == "reveal_end":
+            overlay_start_clips.append(max_clip)
+    overlay_start_clips_t = tuple(overlay_start_clips)
+
+    source_positions = tuple(
+        sorted(
+            {
+                int(b["clip"])
+                for b in beats
+                if b.get("source")
+                and isinstance(b.get("clip"), int)
+                and str(b.get("source")) != f"clip_{b['clip']}"
+            }
+        )
+    )
+
+    opening = str(job.get("opening") or DEFAULT_OPENING).strip().lower()
+    return {
+        "overlay_layout": overlay_layouts,
+        "overlay_start_clip": overlay_start_clips_t,
+        "source_positions": source_positions,
+        "opening": opening,
+    }
+
+
+def check_episode_variety(job, prev_job=None, job_path=None):
+    """직전 편 JSON과 비교해 도해 layout·시작 clip, 시점 클립(source) 자리, opening 중 2개 넘게 같으면 VARIETY WARN 반환(경고만)."""
+    resolved_prev_path = None
+    if prev_job is None:
+        resolved_prev_path = find_previous_episode_json(job_path or job.get("_job_path"))
+        if resolved_prev_path:
+            try:
+                prev_job = load_job(os.path.dirname(resolved_prev_path), job_path=resolved_prev_path)
+            except Exception:  # noqa: BLE001
+                prev_job = None
+
+    if not prev_job:
+        return {
+            "checked": False,
+            "warn": False,
+            "match_count": 0,
+            "matched_fields": [],
+            "prev_id": None,
+            "prev_path": None,
+            "message": None,
+        }
+
+    cur_sig = extract_variety_signature(job)
+    prev_sig = extract_variety_signature(prev_job)
+
+    matched_fields = []
+    if cur_sig["overlay_layout"] and cur_sig["overlay_layout"] == prev_sig["overlay_layout"]:
+        matched_fields.append("overlay_layout")
+    if cur_sig["overlay_start_clip"] and cur_sig["overlay_start_clip"] == prev_sig["overlay_start_clip"]:
+        matched_fields.append("overlay_start_clip")
+    if cur_sig["source_positions"] and cur_sig["source_positions"] == prev_sig["source_positions"]:
+        matched_fields.append("source_positions")
+    if cur_sig["opening"] == prev_sig["opening"]:
+        matched_fields.append("opening")
+
+    match_count = len(matched_fields)
+    warn = match_count > VARIETY_WARN_THRESHOLD
+    cur_id = str(job.get("id") or "current")
+    prev_id = str(prev_job.get("id") or (os.path.basename(resolved_prev_path) if resolved_prev_path else "previous"))
+    message = (
+        f"VARIETY WARN: {cur_id} matches {prev_id} on {match_count}/4 checks "
+        f"({', '.join(matched_fields)}) — consider varying overlay layout/clip, source positions, or opening."
+        if warn
+        else None
+    )
+    return {
+        "checked": True,
+        "warn": warn,
+        "match_count": match_count,
+        "matched_fields": matched_fields,
+        "prev_id": prev_id,
+        "prev_path": resolved_prev_path,
+        "current": cur_sig,
+        "previous": prev_sig,
+        "message": message,
     }
 
 
@@ -1708,6 +1897,256 @@ def render_cross_section_diagram(
     return out_png
 
 
+def compute_overlay_layout_geometry(
+    layout=DEFAULT_OVERLAY_LAYOUT,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
+    split_axis=DEFAULT_SPLIT_AXIS,
+):
+    """오버레이 layout(full/inset/split/reveal_end)별 배치 좌표와 안전영역 내 도해 콘텐츠 영역을 계산."""
+    w = int(width)
+    h = int(height)
+    norm_layout = str(layout or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+    if norm_layout not in OVERLAY_LAYOUTS:
+        raise ValueError(f"지원하지 않는 overlay layout입니다: {layout!r}")
+    norm_axis = str(split_axis or DEFAULT_SPLIT_AXIS).strip().lower()
+    if norm_axis not in SPLIT_AXES:
+        raise ValueError(f"지원하지 않는 split_axis입니다: {split_axis!r}")
+
+    sub_bounds = compute_subtitle_block_bounds(
+        width=w,
+        height=h,
+        subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO if subtitle_pos_ratio is None else float(subtitle_pos_ratio),
+        line_count=SUBTITLE_MAX_LINES,
+    )
+    top_safe_px = int(math.ceil(h * TOP_SAFE_RATIO))
+    bottom_safe_px = int(math.floor(h * (1.0 - BOTTOM_SAFE_RATIO)))
+    right_safe_px = int(math.floor(w * (1.0 - RIGHT_SAFE_RATIO)))
+
+    # full/reveal_end 도해 내부 콘텐츠 영역 (render_cross_section_diagram 안전 캔버스 x=68..912, y=560..1480)
+    full_content = (
+        int(round(68 * w / 1080.0)),
+        int(round(560 * h / 1920.0)),
+        int(round(912 * w / 1080.0)),
+        int(round(1480 * h / 1920.0)),
+    )
+
+    if norm_layout in ("full", "reveal_end"):
+        return {
+            "layout": norm_layout,
+            "x": 0,
+            "y": 0,
+            "panel_w": w,
+            "panel_h": h,
+            "content_box": full_content,
+            "top_safe_px": top_safe_px,
+            "bottom_safe_px": bottom_safe_px,
+            "right_safe_px": right_safe_px,
+            "subtitle_bottom_y": sub_bounds["bottom_y"],
+        }
+
+    if norm_layout == "inset":
+        # 화면 오른쪽 위 약 40% 작은 창: 자막 아래 + 오른쪽 12% 회피 + 아래 20% 회피
+        inset_w = max(120, int(round(w * INSET_WIDTH_RATIO / 2.0)) * 2)
+        inset_w = min(inset_w, (right_safe_px - 40) // 2 * 2)
+        inset_h = max(120, int(round(inset_w * 1.08 / 2.0)) * 2)
+        x = max(24, right_safe_px - 10 - inset_w)
+        min_y = max(int(round(h * 0.225)), sub_bounds["bottom_y"] + 24)
+        max_y = max(min_y, bottom_safe_px - 16 - inset_h)
+        y = min(min_y, max_y)
+        if y + inset_h > bottom_safe_px - 12:
+            inset_h = max(120, ((bottom_safe_px - 12 - y) // 2) * 2)
+        return {
+            "layout": "inset",
+            "x": x,
+            "y": y,
+            "panel_w": inset_w,
+            "panel_h": inset_h,
+            "content_box": (x, y, x + inset_w, y + inset_h),
+            "top_safe_px": top_safe_px,
+            "bottom_safe_px": bottom_safe_px,
+            "right_safe_px": right_safe_px,
+            "subtitle_bottom_y": sub_bounds["bottom_y"],
+        }
+
+    # split: vertical(위 영상 / 아래 도해) 또는 horizontal(왼쪽 영상 / 오른쪽 도해)
+    if norm_axis == "vertical":
+        split_y = (h // 4) * 2
+        panel_h = h - split_y
+        safe_x0 = max(36, int(round(w * 0.04)))
+        safe_x1 = right_safe_px - 16
+        safe_y0_abs = split_y + 20
+        safe_y1_abs = bottom_safe_px - 16
+        avail_w = max(80, safe_x1 - safe_x0)
+        avail_h = max(80, safe_y1_abs - safe_y0_abs)
+        src_aspect = 876.0 / 952.0
+        if avail_w / float(avail_h) > src_aspect:
+            diag_h = avail_h
+            diag_w = int(round(diag_h * src_aspect))
+        else:
+            diag_w = avail_w
+            diag_h = int(round(diag_w / src_aspect))
+        cx0 = safe_x0 + (avail_w - diag_w) // 2
+        cy0_abs = safe_y0_abs + (avail_h - diag_h) // 2
+        video_crop_y = int(round((h - split_y) * 0.375))
+        return {
+            "layout": "split",
+            "split_axis": "vertical",
+            "x": 0,
+            "y": split_y,
+            "panel_w": w,
+            "panel_h": panel_h,
+            "video_x": 0,
+            "video_y": 0,
+            "video_w": w,
+            "video_h": split_y,
+            "video_crop_x": 0,
+            "video_crop_y": video_crop_y,
+            "content_box": (cx0, cy0_abs, cx0 + diag_w, cy0_abs + diag_h),
+            "panel_content_box": (cx0, cy0_abs - split_y, cx0 + diag_w, cy0_abs - split_y + diag_h),
+            "top_safe_px": top_safe_px,
+            "bottom_safe_px": bottom_safe_px,
+            "right_safe_px": right_safe_px,
+            "subtitle_bottom_y": sub_bounds["bottom_y"],
+        }
+
+    # horizontal split: 왼쪽 영상(0..w/2), 오른쪽 도해(w/2..w) — 오른쪽 12%·위 자막·아래 20% 회피
+    split_x = (w // 4) * 2
+    panel_w = w - split_x
+    safe_x0_abs = split_x + 14
+    safe_x1_abs = right_safe_px - 10
+    safe_y0_abs = max(int(round(h * 0.23)), sub_bounds["bottom_y"] + 28)
+    safe_y1_abs = bottom_safe_px - 24
+    avail_w = max(80, safe_x1_abs - safe_x0_abs)
+    avail_h = max(80, safe_y1_abs - safe_y0_abs)
+    src_aspect = 876.0 / 952.0
+    if avail_w / float(avail_h) > src_aspect:
+        diag_h = avail_h
+        diag_w = int(round(diag_h * src_aspect))
+    else:
+        diag_w = avail_w
+        diag_h = int(round(diag_w / src_aspect))
+    cx0_abs = safe_x0_abs + (avail_w - diag_w) // 2
+    cy0_abs = safe_y0_abs + (avail_h - diag_h) // 2
+    video_crop_x = (w - split_x) // 2
+    return {
+        "layout": "split",
+        "split_axis": "horizontal",
+        "x": split_x,
+        "y": 0,
+        "panel_w": panel_w,
+        "panel_h": h,
+        "video_x": 0,
+        "video_y": 0,
+        "video_w": split_x,
+        "video_h": h,
+        "video_crop_x": video_crop_x,
+        "video_crop_y": 0,
+        "content_box": (cx0_abs, cy0_abs, cx0_abs + diag_w, cy0_abs + diag_h),
+        "panel_content_box": (cx0_abs - split_x, cy0_abs, cx0_abs - split_x + diag_w, cy0_abs + diag_h),
+        "top_safe_px": top_safe_px,
+        "bottom_safe_px": bottom_safe_px,
+        "right_safe_px": right_safe_px,
+        "subtitle_bottom_y": sub_bounds["bottom_y"],
+    }
+
+
+def render_overlay_diagram_for_layout(
+    out_png,
+    layout=DEFAULT_OVERLAY_LAYOUT,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
+    variant=DIAGRAM_VARIANT_ARCTIC,
+    labels=None,
+    subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
+    split_axis=DEFAULT_SPLIT_AXIS,
+):
+    """layout(full/inset/split/reveal_end)에 맞는 도해 PNG 생성."""
+    norm_layout = str(layout or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+    if norm_layout == "full":
+        return render_cross_section_diagram(
+            out_png,
+            width=width,
+            height=height,
+            bg_alpha=bg_alpha,
+            variant=variant,
+            labels=labels,
+        )
+
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+
+    resampling = getattr(Image, "Resampling", Image).LANCZOS
+    geom = compute_overlay_layout_geometry(
+        layout=norm_layout,
+        width=width,
+        height=height,
+        subtitle_pos_ratio=subtitle_pos_ratio,
+        split_axis=split_axis,
+    )
+
+    if norm_layout == "reveal_end":
+        render_cross_section_diagram(
+            out_png,
+            width=width,
+            height=height,
+            bg_alpha=bg_alpha,
+            variant=variant,
+            labels=labels,
+        )
+        with Image.open(out_png) as im:
+            canvas = im.convert("RGBA")
+        draw = ImageDraw.Draw(canvas, "RGBA")
+        draw.rectangle([(0, 0), (max(3, int(round(width * 0.004))), int(height))], fill=(125, 220, 255, 235))
+        canvas.save(out_png, format="PNG")
+        return out_png
+
+    # inset / split: 고해상도 단면 도해를 생성한 뒤 도해 핵심 캔버스(52..928, 544..1496)를 잘라 배치
+    panel_alpha = min(250, max(int(bg_alpha), 236))
+    with tempfile.TemporaryDirectory(prefix="diagram_layout_") as td:
+        full_png = os.path.join(td, "full.png")
+        render_cross_section_diagram(
+            full_png,
+            width=TARGET_WIDTH,
+            height=TARGET_HEIGHT,
+            bg_alpha=panel_alpha,
+            variant=variant,
+            labels=labels,
+        )
+        with Image.open(full_png) as full_im:
+            cropped = full_im.convert("RGBA").crop((52, 544, 928, 1496))
+
+    pw = geom["panel_w"]
+    ph = geom["panel_h"]
+    panel = Image.new("RGBA", (pw, ph), (8, 16, 28, panel_alpha))
+    draw = ImageDraw.Draw(panel, "RGBA")
+
+    if norm_layout == "inset":
+        pad = 6
+        inner_w = max(32, pw - 2 * pad)
+        inner_h = max(32, ph - 2 * pad)
+        resized = cropped.resize((inner_w, inner_h), resampling)
+        panel.paste(resized, (pad, pad), resized)
+        draw.rectangle([(0, 0), (pw - 1, ph - 1)], outline=(125, 220, 255, 245), width=3)
+        draw.rectangle([(3, 3), (pw - 4, ph - 4)], outline=(248, 252, 255, 210), width=1)
+    else:
+        # split
+        pcx0, pcy0, pcx1, pcy1 = geom["panel_content_box"]
+        dw = max(32, pcx1 - pcx0)
+        dh = max(32, pcy1 - pcy0)
+        resized = cropped.resize((dw, dh), resampling)
+        panel.paste(resized, (pcx0, pcy0), resized)
+        if geom.get("split_axis") == "horizontal":
+            draw.rectangle([(0, 0), (3, ph - 1)], fill=(248, 252, 255, 240))
+        else:
+            draw.rectangle([(0, 0), (pw - 1, 3)], fill=(248, 252, 255, 240))
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    panel.save(out_png, format="PNG")
+    return out_png
+
+
 def write_timelapse_ass(
     ass_path,
     narration_tracks,
@@ -2019,12 +2458,20 @@ def fit_speech_to_window(src_wav, dst_wav, raw_dur, slot_dur, max_window_dur, ma
     }
 
 
-def compute_segment_windows(durations, crossfade_sec, loop_mode, loop_fade_sec, speed_factor=1.0):
+def compute_segment_windows(
+    durations,
+    crossfade_sec,
+    loop_mode,
+    loop_fade_sec,
+    speed_factor=1.0,
+    opening_offset_sec=0.0,
+):
     """합쳐진 타임라인 상에서 각 클립(구간)의 [시작, 종료] 시각(초) 계산."""
     n = len(durations)
     cf = float(crossfade_sec)
     lf = float(loop_fade_sec) if loop_mode == "crossfade" else 0.0
     inv_speed = 1.0 / float(speed_factor or 1.0)
+    open_off = max(0.0, float(opening_offset_sec or 0.0))
 
     raw_starts = []
     acc = 0.0
@@ -2045,7 +2492,7 @@ def compute_segment_windows(durations, crossfade_sec, loop_mode, loop_fade_sec, 
         else:
             s = raw_s
             e = raw_e
-        windows.append((round(s * inv_speed, 4), round(e * inv_speed, 4)))
+        windows.append((round((s + open_off) * inv_speed, 4), round((e + open_off) * inv_speed, 4)))
     return windows
 
 
@@ -2360,15 +2807,31 @@ def compute_beat_metrics(tracks, total_duration_sec, resolved_overlays=None):
 
         bi = tr.get("beat_index", idx)
         mot = tr.get("motion")
-        mot_desc = (
-            f"{mot['type']} ({'+' if mot['type'] == 'push_in' else '-'}{mot['rate_per_sec'] * 100:.0f}%/s)"
-            if mot
-            else None
-        )
+        if mot:
+            mtype = mot.get("type")
+            mrate = float(mot.get("rate_per_sec", 0.0))
+            if mtype == "hold":
+                mot_desc = "hold"
+            elif mtype == "push_in":
+                mot_desc = f"push_in (+{mrate * 100:.0f}%/s)"
+            elif mtype == "pull_out":
+                mot_desc = f"pull_out (-{mrate * 100:.0f}%/s)"
+            elif mtype == "pan_left":
+                mot_desc = f"pan_left (←{mrate * 100:.0f}%/s)"
+            elif mtype == "pan_right":
+                mot_desc = f"pan_right (→{mrate * 100:.0f}%/s)"
+            else:
+                mot_desc = str(mtype)
+        else:
+            mot_desc = None
         matched_ov = [
-            ov.get("type") or ov.get("id")
+            (
+                f"{ov.get('type') or ov.get('id')}:{ov.get('layout')}"
+                if ov.get("layout") and ov.get("layout") != DEFAULT_OVERLAY_LAYOUT
+                else (ov.get("type") or ov.get("id"))
+            )
             for ov in ov_list
-            if ov.get("start_beat") is not None and ov["start_beat"] <= bi <= ov["end_beat"]
+            if ov.get("start_beat") is not None and ov.get("end_beat") is not None and ov["start_beat"] <= bi <= ov["end_beat"]
         ]
 
         rows.append(
@@ -2668,37 +3131,70 @@ def prepare_beat_tracks(
     return tracks
 
 
-def resolve_overlay_timings(overlays, tracks, expected_dur):
-    """overlays 설정(start_beat~end_beat, duration_sec)을 실제 타임라인 [start_sec, end_sec]로 확정."""
+def resolve_overlay_timings(overlays, tracks, expected_dur, segment_windows=None):
+    """overlays 설정(start_beat~end_beat, duration_sec, layout)을 실제 타임라인 [start_sec, end_sec]로 확정."""
     if not overlays or not tracks:
         return []
     by_bi = {tr.get("beat_index", idx): idx for idx, tr in enumerate(tracks)}
     resolved = []
     for ov in overlays:
-        sb = ov["start_beat"]
-        eb = ov["end_beat"]
-        if sb not in by_bi or eb not in by_bi:
-            continue
-        s_idx = by_bi[sb]
-        e_idx = by_bi[eb]
-        start_sec = float(tracks[s_idx]["start_sec"])
-        next_after_end = (
-            float(tracks[e_idx + 1]["start_sec"])
-            if e_idx + 1 < len(tracks)
-            else float(expected_dur)
-        )
-        max_span_end = min(float(expected_dur), next_after_end)
-        end_sec = min(max_span_end, start_sec + float(ov.get("duration_sec", DEFAULT_DIAGRAM_DURATION_SEC)))
-        if end_sec <= start_sec + 0.1:
-            continue
+        layout = str(ov.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+        split_axis = str(ov.get("split_axis") or DEFAULT_SPLIT_AXIS).strip().lower()
+        sb = ov.get("start_beat")
+        eb = ov.get("end_beat")
+        dur_req = float(ov.get("duration_sec", DEFAULT_DIAGRAM_DURATION_SEC))
+
+        if layout == "reveal_end" and sb is None:
+            # 마지막 클립 끝 구간에서 도해가 밀려 들어오도록 자동 배치
+            if segment_windows:
+                last_clip_start = float(segment_windows[-1][0])
+            else:
+                max_clip = max((tr.get("clip", 0) for tr in tracks), default=0)
+                last_clip_tracks = [tr for tr in tracks if tr.get("clip", 0) == max_clip]
+                last_clip_start = (
+                    float(last_clip_tracks[0]["start_sec"])
+                    if last_clip_tracks
+                    else max(0.0, float(expected_dur) - dur_req)
+                )
+            end_sec = float(expected_dur)
+            start_sec = max(last_clip_start, end_sec - dur_req)
+            if end_sec <= start_sec + 0.1:
+                continue
+            overlapping_bis = [
+                tr.get("beat_index", idx)
+                for idx, tr in enumerate(tracks)
+                if float(tr["end_sec"]) > start_sec and float(tr["start_sec"]) < end_sec
+            ]
+            resolved_sb = overlapping_bis[0] if overlapping_bis else tracks[-1].get("beat_index", len(tracks) - 1)
+            resolved_eb = overlapping_bis[-1] if overlapping_bis else tracks[-1].get("beat_index", len(tracks) - 1)
+        else:
+            if sb not in by_bi or eb not in by_bi:
+                continue
+            s_idx = by_bi[sb]
+            e_idx = by_bi[eb]
+            start_sec = float(tracks[s_idx]["start_sec"])
+            next_after_end = (
+                float(tracks[e_idx + 1]["start_sec"])
+                if e_idx + 1 < len(tracks)
+                else float(expected_dur)
+            )
+            max_span_end = min(float(expected_dur), next_after_end)
+            end_sec = min(max_span_end, start_sec + dur_req)
+            if end_sec <= start_sec + 0.1:
+                continue
+            resolved_sb = sb
+            resolved_eb = eb
+
         resolved.append(
             {
                 "id": ov["id"],
                 "type": ov["type"],
+                "layout": layout,
+                "split_axis": split_axis,
                 "variant": ov.get("variant", DIAGRAM_VARIANT_ARCTIC),
                 "labels": list(ov.get("labels") or DIAGRAM_LABELS_BY_VARIANT.get(ov.get("variant", DIAGRAM_VARIANT_ARCTIC), DIAGRAM_LABELS)),
-                "start_beat": sb,
-                "end_beat": eb,
+                "start_beat": resolved_sb,
+                "end_beat": resolved_eb,
                 "start_sec": round(start_sec, 3),
                 "end_sec": round(end_sec, 3),
                 "duration_sec": round(end_sec - start_sec, 3),
@@ -2716,6 +3212,7 @@ def build_alt_source_filters(
     source_input_map,
     width=TARGET_WIDTH,
     height=TARGET_HEIGHT,
+    opening_offset_sec=0.0,
 ):
     """beats[].source('clip_N' 또는 'alt_low' 등) + source_start로 해당 비트 화면만 교체하는 FFmpeg 필터 생성."""
     if not tracks or not source_input_map:
@@ -2723,6 +3220,7 @@ def build_alt_source_filters(
 
     splices = []
     running_offsets = {}
+    open_off = max(0.0, float(opening_offset_sec or 0.0))
     for idx, tr in enumerate(tracks):
         src = tr.get("source")
         if not src:
@@ -2734,7 +3232,7 @@ def build_alt_source_filters(
         if src not in source_input_map:
             raise ValueError(f"beats[{tr.get('beat_index', idx)}].source={src!r} 입력을 찾지 못했습니다.")
 
-        cut_start = 0.0 if idx == 0 else float(tr["start_sec"])
+        cut_start = open_off if idx == 0 else float(tr["start_sec"])
         cut_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
         slot_dur = cut_end - cut_start
         if slot_dur <= 1e-3:
@@ -2816,8 +3314,9 @@ def build_punch_cut_filters(
     punch_scale=DEFAULT_PUNCH_SCALE,
     width=TARGET_WIDTH,
     height=TARGET_HEIGHT,
+    opening_offset_sec=0.0,
 ):
-    """비트별 3단계 확대(1.00/1.18/1.30 + 기준점 50/58/66%) 하드컷 + 사건 비트 느린 당기기/물러나기 FFmpeg 필터 생성.
+    """비트별 3단계 확대(1.00/1.18/1.30 + 기준점 50/58/66%) 하드컷 + 카메라 움직임(push_in/pull_out/pan_left/pan_right/hold) FFmpeg 필터 생성.
 
     레거시 2단계 모드(anchor_y=None, motion=None)는 기존 가운데 아래쪽 기준 1.0 ↔ punch_scale 필터를 그대로 유지.
     """
@@ -2826,6 +3325,7 @@ def build_punch_cut_filters(
 
     w = int(width)
     h = int(height)
+    open_off = max(0.0, float(opening_offset_sec or 0.0))
 
     # 레거시 2단계 하위 호환: anchor_y와 motion이 모두 없는 경우
     is_legacy = all(tr.get("anchor_y") is None and not tr.get("motion") for tr in tracks)
@@ -2837,7 +3337,7 @@ def build_punch_cut_filters(
         for idx, tr in enumerate(tracks):
             if float(tr.get("punch_scale", 1.0)) <= 1.0 + 1e-4:
                 continue
-            cut_start = 0.0 if idx == 0 else float(tr["start_sec"])
+            cut_start = open_off if idx == 0 else float(tr["start_sec"])
             cut_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
             if cut_end > cut_start + 1e-3:
                 intervals.append((cut_start, cut_end))
@@ -2854,15 +3354,17 @@ def build_punch_cut_filters(
         ]
         return parts, out_label
 
-    # v2 3단계 확대 + 기준점(anchor_y) + 사건 비트 느린 당기기/물러나기(motion)
+    # v2 3단계 확대 + 기준점(anchor_y) + 사건 비트 움직임(push_in/pull_out/pan_left/pan_right/hold)
     # 단일 패스 선형 필터(split/overlay 데드락 없음, zoompan 없음, 프레임당 1회 lanczos 스케일)
     delta_terms = []
     anchor_terms = []
+    ax_terms = []
     has_effect = False
+    has_pan = False
 
     valid_slots = []
     for idx, tr in enumerate(tracks):
-        cut_start = 0.0 if idx == 0 else float(tr["start_sec"])
+        cut_start = open_off if idx == 0 else float(tr["start_sec"])
         cut_end = float(tracks[idx + 1]["start_sec"]) if idx + 1 < len(tracks) else float(expected_dur)
         if cut_end <= cut_start + 1e-3:
             continue
@@ -2874,20 +3376,42 @@ def build_punch_cut_filters(
         sc = min(MAX_PUNCH_SCALE, max(1.0, float(tr.get("punch_scale", 1.0))))
         ay = float(tr["anchor_y"]) if tr.get("anchor_y") is not None else 0.50
         mot = tr.get("motion")
+        mtype = mot.get("type") if isinstance(mot, dict) else None
         max_delta = round(MAX_PUNCH_SCALE - 1.0, 4)
         base_delta = round(sc - 1.0, 4)
+        slot_dur = max(0.05, cut_end - cut_start)
 
-        if mot and mot.get("type") in ("push_in", "pull_out"):
+        if mtype in ("push_in", "pull_out"):
             has_effect = True
-            rate = float(mot.get("rate_per_sec", 0.06 if mot["type"] == "push_in" else 0.03))
-            sign = "+" if mot["type"] == "push_in" else "-"
+            rate = float(mot.get("rate_per_sec", 0.06 if mtype == "push_in" else 0.03))
+            sign = "+" if mtype == "push_in" else "-"
             d_expr = f"min({max_delta:.4f},max(0.0000,{base_delta:.4f}{sign}{rate:.4f}*(t-{cut_start:.3f})))"
             delta_terms.append(f"{d_expr}*{gate}")
             anchor_terms.append(f"{ay:.4f}*{gate}")
+            ax_terms.append(f"0.5000*{gate}")
+        elif mtype in ("pan_left", "pan_right"):
+            has_effect = True
+            has_pan = True
+            rate = float(mot.get("rate_per_sec", DEFAULT_PAN_RATE_PER_SEC))
+            # 9:16 안에서 검은 여백 없이 천천히 옆 이동하도록 최소 1.12x 오버캔 보장
+            pan_delta = min(max_delta, max(base_delta, round(MIN_PAN_SCALE - 1.0, 4)))
+            span = min(1.0, (rate * slot_dur) / max(1e-4, pan_delta))
+            vel = span / slot_dur
+            if mtype == "pan_right":
+                ax_start = round(0.5 - span * 0.5, 4)
+                ax_slot = f"min(1.0000,max(0.0000,{ax_start:.4f}+{vel:.4f}*(t-{cut_start:.3f})))"
+            else:
+                ax_start = round(0.5 + span * 0.5, 4)
+                ax_slot = f"min(1.0000,max(0.0000,{ax_start:.4f}-{vel:.4f}*(t-{cut_start:.3f})))"
+            delta_terms.append(f"{pan_delta:.4f}*{gate}")
+            anchor_terms.append(f"{ay:.4f}*{gate}")
+            ax_terms.append(f"{ax_slot}*{gate}")
         elif sc > 1.0 + 1e-4:
+            # hold 또는 static(움직임 없음): 배율·기준점 고정 유지
             has_effect = True
             delta_terms.append(f"{base_delta:.4f}*{gate}")
             anchor_terms.append(f"{ay:.4f}*{gate}")
+            ax_terms.append(f"0.5000*{gate}")
 
     if not has_effect:
         return [], in_label
@@ -2896,9 +3420,10 @@ def build_punch_cut_filters(
     w_expr = f"max({w},trunc({w}*({scale_expr})/2)*2)"
     h_expr = f"max({h},trunc({h}*({scale_expr})/2)*2)"
     ay_expr = "+".join(anchor_terms) if anchor_terms else "0.5000"
+    x_crop_expr = f"'(iw-{w})*({'+'.join(ax_terms)})'" if has_pan else f"'(iw-{w})/2'"
     parts = [
         f"[{in_label}]scale=w='{w_expr}':h='{h_expr}':eval=frame:flags=lanczos,"
-        f"crop={w}:{h}:'(iw-{w})/2':'(ih-{h})*({ay_expr})',format=yuv420p[{out_label}]"
+        f"crop={w}:{h}:{x_crop_expr}:'(ih-{h})*({ay_expr})',format=yuv420p[{out_label}]"
     ]
     return parts, out_label
 
@@ -3105,10 +3630,16 @@ def build_filter_complex(
     clip_speeds=None,
     extra_sources=None,
     overlay_inputs=None,
+    opening=DEFAULT_OPENING,
+    subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
 ):
-    """7개 클립 합치기 + 루프 전환 + 60초 이하 속도 맞춤 + (선택) 비트 화면 교체·3단계 확대/움직임·단면 도해·라벨·덕킹·자막 FFmpeg filter_complex 생성."""
+    """7개 클립 합치기 + 루프 전환 + 오프닝(ground/preview_end) + 60초 이하 속도 맞춤 + (선택) 비트 화면 교체·3단계 확대/움직임·단면 도해(full/inset/split/reveal_end)·라벨·덕킹·자막 FFmpeg filter_complex 생성."""
     if not infos:
         raise ValueError("합칠 클립 정보가 비어 있습니다.")
+    norm_opening = str(opening or DEFAULT_OPENING).strip().lower()
+    if norm_opening not in OPENING_MODES:
+        raise ValueError(f"opening은 {', '.join(OPENING_MODES)} 중 하나여야 합니다: {opening!r}")
+    use_preview_end = norm_opening == "preview_end"
     n = len(infos)
     raw_durations = [float(x["duration"]) for x in infos]
     if min(raw_durations) <= 0:
@@ -3128,41 +3659,46 @@ def build_filter_complex(
     for i, info in enumerate(infos):
         d = durations[i]
         cs = speeds[i]
+        v_lbl = f"v{i}_raw" if (use_preview_end and i == n - 1) else f"v{i}"
+        a_lbl = f"a{i}_raw" if (use_preview_end and i == n - 1) else f"a{i}"
         # 1080x1920(9:16) 정규화, 30fps + 공통 타임베이스로 xfade 호환성 확보
         if cs > 1.0 + 1e-4:
             parts.append(
                 f"[{i}:v]scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase:flags=lanczos,"
                 f"crop={int(width)}:{int(height)},setsar=1,setpts=(PTS-STARTPTS)/{cs:.6f},fps={TARGET_FPS},"
-                f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
+                f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[{v_lbl}]"
             )
             if info.get("has_audio"):
                 parts.append(
                     f"[{i}:a]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
-                    f"aresample={TARGET_AUDIO_RATE}:async=1,{atempo_chain(cs)},apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                    f"aresample={TARGET_AUDIO_RATE}:async=1,{atempo_chain(cs)},apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[{a_lbl}]"
                 )
             else:
                 parts.append(
                     f"anullsrc=r={TARGET_AUDIO_RATE}:cl=stereo,"
                     f"aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
-                    f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                    f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[{a_lbl}]"
                 )
         else:
             parts.append(
                 f"[{i}:v]scale={int(width)}:{int(height)}:force_original_aspect_ratio=increase:flags=lanczos,"
                 f"crop={int(width)}:{int(height)},setsar=1,fps={TARGET_FPS},"
-                f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
+                f"format=yuv420p,trim=duration={d:.4f},settb=AVTB,setpts=PTS-STARTPTS[{v_lbl}]"
             )
             if info.get("has_audio"):
                 parts.append(
                     f"[{i}:a]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
-                    f"aresample={TARGET_AUDIO_RATE}:async=1,apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                    f"aresample={TARGET_AUDIO_RATE}:async=1,apad,atrim=duration={d:.4f},asetpts=PTS-STARTPTS[{a_lbl}]"
                 )
             else:
                 parts.append(
                     f"anullsrc=r={TARGET_AUDIO_RATE}:cl=stereo,"
                     f"aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
-                    f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                    f"atrim=duration={d:.4f},asetpts=PTS-STARTPTS[{a_lbl}]"
                 )
+        if use_preview_end and i == n - 1:
+            parts.append(f"[{v_lbl}]split=2[v{i}][vopen_src]")
+            parts.append(f"[{a_lbl}]asplit=2[a{i}][aopen_src]")
 
     # 1) 순서대로 이어 붙이기 (하드컷 또는 0.2초 이내 짧은 크로스페이드)
     if n == 1:
@@ -3216,19 +3752,43 @@ def build_filter_complex(
             looped_dur = stitched_dur
             effective_loop_mode = "fade"
 
+    # 2b) 선택: opening="preview_end" — 마지막 클립 끝 화면 1초를 먼저 보여 준 뒤 처음으로 하드컷
+    opening_preview_sec = 0.0
+    if use_preview_end:
+        opening_preview_sec = round(min(OPENING_PREVIEW_SEC, durations[-1] * 0.4), 3)
+        prev_start = max(0.0, durations[-1] - opening_preview_sec)
+        parts.append(
+            f"[vopen_src]trim=start={prev_start:.4f}:duration={opening_preview_sec:.4f},"
+            f"format=yuv420p,setsar=1,settb=AVTB,setpts=PTS-STARTPTS[vopen]"
+        )
+        parts.append(
+            f"[aopen_src]atrim=start={prev_start:.4f}:duration={opening_preview_sec:.4f},"
+            f"aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+            f"asetpts=PTS-STARTPTS[aopen]"
+        )
+        parts.append(f"[{cur_v}]format=yuv420p,setsar=1,settb=AVTB,setpts=PTS-STARTPTS[vbody_open]")
+        parts.append(
+            f"[{cur_a}]aformat=sample_fmts=fltp:sample_rates={TARGET_AUDIO_RATE}:channel_layouts=stereo,"
+            f"asetpts=PTS-STARTPTS[abody_open]"
+        )
+        parts.append("[vopen][aopen][vbody_open][abody_open]concat=n=2:v=1:a=1[vopened][aopened]")
+        cur_v, cur_a = "vopened", "aopened"
+
     # 3) 총 길이 60초 이하로 속도 맞추기 (60초 이하면 배속 1.0 유지)
     tracks_list = list(narration_tracks or [])
     extra_list = list(extra_sources or [])
     ov_list = list(overlay_inputs or [])
     has_narration = bool(tracks_list)
     has_subtitles = bool(ass_path)
-    if looped_dur > max_duration_sec:
+    pre_speed_dur = looped_dur + opening_preview_sec
+    if pre_speed_dur > max_duration_sec:
         target_dur = max(1.0, max_duration_sec - SPEEDUP_SAFETY_MARGIN_SEC)
-        speed = looped_dur / target_dur
+        speed = pre_speed_dur / target_dur
         expected_dur = target_dur
     else:
         speed = 1.0
-        expected_dur = looped_dur
+        expected_dur = pre_speed_dur
+    opening_offset_sec = round(opening_preview_sec / speed, 4) if opening_preview_sec > 0.0 else 0.0
 
     # 입력 인덱스 매핑: [0..n-1] 기본 클립, [n..n+m-1] 내레이션 음성, [n+m..n+m+e-1] 대체 클립, [n+m+e..] 도해 PNG
     m = len(tracks_list)
@@ -3245,6 +3805,7 @@ def build_filter_complex(
         source_input_map=source_input_map,
         width=width,
         height=height,
+        opening_offset_sec=opening_offset_sec,
     )
     punch_parts, _ = build_punch_cut_filters(
         "vbase",
@@ -3254,6 +3815,7 @@ def build_filter_complex(
         punch_scale=punch_scale,
         width=width,
         height=height,
+        opening_offset_sec=opening_offset_sec,
     )
     callout_filters = build_callout_filters(
         tracks_list,
@@ -3290,10 +3852,11 @@ def build_filter_complex(
             source_input_map=source_input_map,
             width=width,
             height=height,
+            opening_offset_sec=opening_offset_sec,
         )
         parts.extend(alt_final)
 
-    # 3b) 선택: 비트별 3단계 확대(1.00/1.18/1.30 + 기준점 50/58/66%) + 사건 비트 느린 당기기/물러나기
+    # 3b) 선택: 비트별 3단계 확대(1.00/1.18/1.30 + 기준점 50/58/66%) + 사건 비트 움직임(push_in/pull_out/pan_left/pan_right/hold)
     if has_punch:
         next_v = "vpunch" if (has_overlays or has_callouts or has_subtitles) else "vout"
         punch_parts_final, v_cur = build_punch_cut_filters(
@@ -3304,10 +3867,11 @@ def build_filter_complex(
             punch_scale=punch_scale,
             width=width,
             height=height,
+            opening_offset_sec=opening_offset_sec,
         )
         parts.extend(punch_parts_final)
 
-    # 3c) 선택: 코드 생성 9:16 단면 도해 오버레이 (clip_3 [1]~[2], 약 3초)
+    # 3c) 선택: 코드 생성 단면 도해 오버레이 (layout: full / inset / split / reveal_end)
     if has_overlays:
         for k, ov in enumerate(ov_list):
             ov_in = ov_input_base + k
@@ -3319,10 +3883,50 @@ def build_filter_complex(
             )
             ov_s = float(ov["start_sec"])
             ov_e = float(ov["end_sec"])
-            parts.append(f"[{ov_in}:v]scale={int(width)}:{int(height)},format=rgba[vov_{k}]")
-            parts.append(
-                f"[{v_cur}][vov_{k}]overlay=0:0:enable='between(t,{ov_s:.3f},{ov_e:.3f})',format=yuv420p[{next_v}]"
+            layout = str(ov.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+            split_axis = str(ov.get("split_axis") or DEFAULT_SPLIT_AXIS).strip().lower()
+            geom = compute_overlay_layout_geometry(
+                layout=layout,
+                width=width,
+                height=height,
+                subtitle_pos_ratio=subtitle_pos_ratio,
+                split_axis=split_axis,
             )
+            if layout == "inset":
+                parts.append(f"[{ov_in}:v]scale={geom['panel_w']}:{geom['panel_h']},format=rgba[vov_{k}]")
+                parts.append(
+                    f"[{v_cur}][vov_{k}]overlay={geom['x']}:{geom['y']}:"
+                    f"enable='between(t,{ov_s:.3f},{ov_e:.3f})',format=yuv420p[{next_v}]"
+                )
+            elif layout == "split":
+                parts.append(f"[{v_cur}]split=2[vsp_bg_{k}][vsp_vid_in_{k}]")
+                parts.append(
+                    f"[vsp_vid_in_{k}]crop={geom['video_w']}:{geom['video_h']}:"
+                    f"{geom['video_crop_x']}:{geom['video_crop_y']}[vsp_vid_{k}]"
+                )
+                parts.append(
+                    f"[vsp_bg_{k}][vsp_vid_{k}]overlay={geom['video_x']}:{geom['video_y']}:shortest=1:"
+                    f"enable='between(t,{ov_s:.3f},{ov_e:.3f})'[vsp_half_{k}]"
+                )
+                parts.append(f"[{ov_in}:v]scale={geom['panel_w']}:{geom['panel_h']},format=rgba[vov_{k}]")
+                parts.append(
+                    f"[vsp_half_{k}][vov_{k}]overlay={geom['x']}:{geom['y']}:"
+                    f"enable='between(t,{ov_s:.3f},{ov_e:.3f})',format=yuv420p[{next_v}]"
+                )
+            elif layout == "reveal_end":
+                slide_dur = round(min(REVEAL_END_SLIDE_SEC, max(0.15, (ov_e - ov_s) * 0.35)), 3)
+                rem = f"(1-min(1,max(0,(t-{ov_s:.3f})/{slide_dur:.3f})))"
+                x_expr = f"W*{rem}*{rem}"
+                parts.append(f"[{ov_in}:v]scale={int(width)}:{int(height)},format=rgba[vov_{k}]")
+                parts.append(
+                    f"[{v_cur}][vov_{k}]overlay=x='{x_expr}':y=0:"
+                    f"enable='between(t,{ov_s:.3f},{ov_e:.3f})',format=yuv420p[{next_v}]"
+                )
+            else:
+                parts.append(f"[{ov_in}:v]scale={int(width)}:{int(height)},format=rgba[vov_{k}]")
+                parts.append(
+                    f"[{v_cur}][vov_{k}]overlay=0:0:enable='between(t,{ov_s:.3f},{ov_e:.3f})',format=yuv420p[{next_v}]"
+                )
             v_cur = next_v
 
     # 3d) 선택: 비트 화면 라벨/화살표(callout, 도해 위 + 하늘 자리)
@@ -3371,6 +3975,7 @@ def build_filter_complex(
         loop_mode=effective_loop_mode,
         loop_fade_sec=lf if effective_loop_mode != "none" else 0.0,
         speed_factor=speed,
+        opening_offset_sec=opening_preview_sec,
     )
 
     return {
@@ -3378,6 +3983,8 @@ def build_filter_complex(
         "crossfade_sec": cf,
         "loop_fade_sec": lf if effective_loop_mode != "none" else 0.0,
         "loop_mode": effective_loop_mode,
+        "opening": norm_opening,
+        "opening_preview_sec": round(opening_offset_sec, 3),
         "stitched_duration_sec": round(stitched_dur, 3),
         "speed_factor": round(speed, 4),
         "clip_speeds": [round(s, 4) for s in speeds],
@@ -3464,8 +4071,12 @@ def merge_clips(
     fail_on_beat_overflow=True,
     tts_fn=None,
     preview_dir=None,
+    opening=DEFAULT_OPENING,
 ):
-    """7개 클립을 합쳐 1080x1920 루프 쇼츠(+선택 비트/레거시 내레이션·자막·3단계 확대·단면 도해·라벨) MP4 파일로 저장."""
+    """7개 클립을 합쳐 1080x1920 루프 쇼츠(+선택 비트/레거시 내레이션·자막·3단계 확대·단면 도해·라벨·오프닝) MP4 파일로 저장."""
+    norm_opening = str(opening or DEFAULT_OPENING).strip().lower()
+    if norm_opening not in OPENING_MODES:
+        raise ValueError(f"opening은 {', '.join(OPENING_MODES)} 중 하나여야 합니다: {opening!r}")
     infos = [probe_media(p) for p in clips]
     norm_beats = normalize_beats(beats, clip_count=len(clips)) if beats else []
     norm_overlays = normalize_overlays(overlays, beat_count=len(norm_beats)) if overlays else []
@@ -3487,6 +4098,7 @@ def merge_clips(
         loop_fade_sec=loop_fade_sec,
         loop_mode=loop_mode,
         max_duration_sec=max_duration_sec,
+        opening=norm_opening,
     )
 
     with tempfile.TemporaryDirectory(prefix="timelapse_narr_") as work_dir:
@@ -3524,6 +4136,7 @@ def merge_clips(
                     loop_mode=loop_mode,
                     max_duration_sec=max_duration_sec,
                     clip_speeds=clip_speeds,
+                    opening=norm_opening,
                 )
                 active_windows = tightened_plan["segment_windows"]
                 active_expected_dur = tightened_plan["expected_duration_sec"]
@@ -3545,18 +4158,24 @@ def merge_clips(
             )
             if norm_overlays:
                 resolved_overlays = resolve_overlay_timings(
-                    norm_overlays, narration_tracks, expected_dur=active_expected_dur
+                    norm_overlays,
+                    narration_tracks,
+                    expected_dur=active_expected_dur,
+                    segment_windows=active_windows,
                 )
                 for idx_ov, ov in enumerate(resolved_overlays):
                     ov_png = os.path.join(work_dir, f"overlay_{idx_ov}_{ov['id']}.png")
                     if ov["type"] == "cross_section":
-                        render_cross_section_diagram(
+                        render_overlay_diagram_for_layout(
                             ov_png,
+                            layout=ov.get("layout", DEFAULT_OVERLAY_LAYOUT),
                             width=TARGET_WIDTH,
                             height=TARGET_HEIGHT,
                             bg_alpha=ov.get("bg_alpha", DEFAULT_DIAGRAM_BG_ALPHA),
                             variant=ov.get("variant", DIAGRAM_VARIANT_ARCTIC),
                             labels=ov.get("labels"),
+                            subtitle_pos_ratio=effective_sub_ratio,
+                            split_axis=ov.get("split_axis", DEFAULT_SPLIT_AXIS),
                         )
                     ov["path"] = ov_png
         elif any(line.strip() for line in narration_lines):
@@ -3595,6 +4214,8 @@ def merge_clips(
             clip_speeds=clip_speeds,
             extra_sources=extra_src_list,
             overlay_inputs=resolved_overlays,
+            opening=norm_opening,
+            subtitle_pos_ratio=effective_sub_ratio,
         )
 
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -3675,6 +4296,8 @@ def merge_clips(
         "loop": bool(loop),
         "loop_mode": plan["loop_mode"],
         "loop_fade_sec": plan["loop_fade_sec"],
+        "opening": plan["opening"],
+        "opening_preview_sec": plan["opening_preview_sec"],
         "speed_factor": plan["speed_factor"],
         "clip_speeds": plan.get("clip_speeds"),
         "narration_mode": "beats" if use_beats else ("narration" if narration_tracks else "none"),
@@ -3794,6 +4417,9 @@ def process_folder(
     """폴더 1개를 읽어 합치기(+영어 내레이션·자막) + ShowIt 비공개 업로드(또는 dry-run)까지 수행."""
     clips = discover_clips(input_dir)
     job = load_job(input_dir, job_path=job_path)
+    variety_check = check_episode_variety(job, job_path=job.get("_job_path"))
+    if variety_check.get("warn") and variety_check.get("message"):
+        print(variety_check["message"])
     crossfade = job["crossfade_sec"] if crossfade_override is None else float(crossfade_override)
     if crossfade < 0.0 or crossfade > MAX_CROSSFADE_SEC:
         raise ValueError(f"crossfade는 0.0~{MAX_CROSSFADE_SEC}초 범위여야 합니다: {crossfade}")
@@ -3831,9 +4457,15 @@ def process_folder(
         extra_sources=extra_sources,
         tts_fn=tts_fn,
         preview_dir=preview_dir,
+        opening=job.get("opening", DEFAULT_OPENING),
     )
     upload_res = upload_to_showit(output_path, job, dry_run=dry_run)
-    return {"job": {"id": job["id"], "title": job["title"]}, "render": render_res, "upload": upload_res}
+    return {
+        "job": {"id": job["id"], "title": job["title"]},
+        "variety_check": variety_check,
+        "render": render_res,
+        "upload": upload_res,
+    }
 
 
 def main(argv=None):

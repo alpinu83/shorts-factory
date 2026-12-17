@@ -1390,6 +1390,269 @@ class TimelapseUnitTest(unittest.TestCase):
                 beat_count=5,
             )
 
+    def test_overlay_layouts_validation_geometry_safe_zones_and_rendering(self):
+        # 기본 layout은 full, ep001/ep002 하위 호환 확인
+        norm_def = make_timelapse.normalize_overlays(
+            [{"type": "cross_section", "start_beat": 2, "end_beat": 3}],
+            beat_count=6,
+        )
+        self.assertEqual(norm_def[0]["layout"], "full")
+
+        # inset / split(vertical, horizontal) / reveal_end(start_beat 생략 포함) 정규화
+        norm_all = make_timelapse.normalize_overlays(
+            [
+                {"id": "ov_in", "type": "cross_section", "layout": "inset", "start_beat": 1},
+                {"id": "ov_sp_v", "type": "cross_section", "layout": "split", "start_beat": 2},
+                {"id": "ov_sp_h", "type": "cross_section", "layout": "split", "split_axis": "left_right", "start_beat": 3},
+                {"id": "ov_rev", "type": "cross_section", "layout": "reveal_end", "duration_sec": 2.5},
+            ],
+            beat_count=6,
+        )
+        self.assertEqual([o["layout"] for o in norm_all], ["full" if False else x for x in ("inset", "split", "split", "reveal_end")])
+        self.assertEqual(norm_all[1]["split_axis"], "vertical")
+        self.assertEqual(norm_all[2]["split_axis"], "horizontal")
+        self.assertIsNone(norm_all[3]["start_beat"])
+
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_overlays([{"type": "cross_section", "layout": "floating", "start_beat": 0}], beat_count=5)
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_overlays([{"type": "cross_section", "layout": "split", "split_axis": "diagonal", "start_beat": 0}], beat_count=5)
+
+        # 모든 layout이 자막 자리(위 0.15~0.18)·오른쪽 12%(<=950)·아래 20%(<=1536) 안전영역 규칙을 지키는지 검증
+        w, h = 1080, 1920
+        right_limit = math.floor(w * 0.88)
+        bottom_limit = math.floor(h * 0.80)
+        for sub_ratio in (0.15, 0.18):
+            sub_bounds = make_timelapse.compute_subtitle_block_bounds(w, h, subtitle_pos_ratio=sub_ratio, line_count=2)
+            for layout, axis in (
+                ("full", "vertical"),
+                ("inset", "vertical"),
+                ("split", "vertical"),
+                ("split", "horizontal"),
+                ("reveal_end", "vertical"),
+            ):
+                with self.subTest(sub_ratio=sub_ratio, layout=layout, axis=axis):
+                    geom = make_timelapse.compute_overlay_layout_geometry(
+                        layout=layout, width=w, height=h, subtitle_pos_ratio=sub_ratio, split_axis=axis
+                    )
+                    cx0, cy0, cx1, cy1 = geom["content_box"]
+                    self.assertGreaterEqual(cx0, 0)
+                    self.assertLessEqual(cx1, right_limit)
+                    self.assertLessEqual(cy1, bottom_limit)
+                    self.assertGreater(cy0, sub_bounds["bottom_y"] + 15)
+                    if layout == "inset":
+                        # 화면 오른쪽 위 약 40% 작은 창
+                        self.assertGreaterEqual(geom["panel_w"] / float(w), 0.38)
+                        self.assertLessEqual(geom["panel_w"] / float(w), 0.45)
+                        self.assertGreater(geom["x"], w * 0.40)
+                    elif layout == "split" and axis == "vertical":
+                        self.assertEqual(geom["video_h"], h // 2)
+                        self.assertEqual(geom["panel_h"], h // 2)
+                    elif layout == "split" and axis == "horizontal":
+                        self.assertEqual(geom["video_w"], w // 2)
+                        self.assertEqual(geom["panel_w"], w // 2)
+
+        # PNG 렌더링 크기 검증
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as td:
+            for layout, axis, exp_size in (
+                ("full", "vertical", (1080, 1920)),
+                ("inset", "vertical", (454, 490)),
+                ("split", "vertical", (1080, 960)),
+                ("split", "horizontal", (540, 1920)),
+                ("reveal_end", "vertical", (1080, 1920)),
+            ):
+                out_png = os.path.join(td, f"{layout}_{axis}.png")
+                make_timelapse.render_overlay_diagram_for_layout(
+                    out_png,
+                    layout=layout,
+                    variant="desert_windcatcher",
+                    subtitle_pos_ratio=0.18,
+                    split_axis=axis,
+                )
+                self.assertTrue(os.path.isfile(out_png))
+                with Image.open(out_png) as im:
+                    self.assertEqual(im.size, exp_size)
+                    self.assertEqual(im.mode, "RGBA")
+
+        # reveal_end(start_beat 생략)은 마지막 클립 끝 구간에 자동 배치 + 슬라이드인 필터 생성 확인
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.1, "end_sec": 2.0, "punch_scale": 1.0, "anchor_y": 0.5, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 6, "start_sec": 48.0, "end_sec": 50.5, "punch_scale": 1.18, "anchor_y": 0.5, "audio_path": "b1.wav"},
+            {"beat_index": 2, "clip": 6, "start_sec": 50.8, "end_sec": 53.6, "punch_scale": 1.3, "anchor_y": 0.62, "audio_path": "b2.wav"},
+        ]
+        resolved_rev = make_timelapse.resolve_overlay_timings(
+            [{"id": "rev1", "type": "cross_section", "layout": "reveal_end", "start_beat": None, "end_beat": None, "duration_sec": 2.8}],
+            tracks,
+            expected_dur=54.6,
+            segment_windows=[(0.0, 7.35)] * 6 + [(47.0, 54.6)],
+        )
+        self.assertEqual(len(resolved_rev), 1)
+        self.assertAlmostEqual(resolved_rev[0]["start_sec"], 51.8, places=2)
+        self.assertAlmostEqual(resolved_rev[0]["end_sec"], 54.6, places=2)
+
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        for ov_cfg, expected_token in (
+            ({"id": "in1", "type": "cross_section", "layout": "inset", "start_sec": 10.0, "end_sec": 12.8}, "overlay=486:435:"),
+            ({"id": "sp1", "type": "cross_section", "layout": "split", "split_axis": "vertical", "start_sec": 10.0, "end_sec": 12.8}, "crop=1080:960:0:360"),
+            ({"id": "sp2", "type": "cross_section", "layout": "split", "split_axis": "horizontal", "start_sec": 10.0, "end_sec": 12.8}, "crop=540:1920:270:0"),
+            ({"id": "rv1", "type": "cross_section", "layout": "reveal_end", "start_sec": 51.8, "end_sec": 54.6}, "overlay=x='W*(1-min(1,max(0,(t-51.800)/"),
+        ):
+            plan = make_timelapse.build_filter_complex(
+                infos,
+                narration_tracks=tracks,
+                overlay_inputs=[ov_cfg],
+                subtitle_pos_ratio=0.18,
+            )
+            self.assertIn(expected_token, plan["filter_complex"])
+
+    def test_motion_pan_left_pan_right_and_hold_filters_and_metrics(self):
+        self.assertEqual(
+            make_timelapse.normalize_motion({"type": "pan_left"}),
+            {"type": "pan_left", "rate_per_sec": make_timelapse.DEFAULT_PAN_RATE_PER_SEC},
+        )
+        self.assertEqual(
+            make_timelapse.normalize_motion({"type": "pan_right", "rate_per_sec": 0.05}),
+            {"type": "pan_right", "rate_per_sec": 0.05},
+        )
+        self.assertEqual(
+            make_timelapse.normalize_motion({"type": "hold"}),
+            {"type": "hold", "rate_per_sec": 0.0},
+        )
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_motion({"type": "hold", "rate_per_sec": 0.05})
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_motion({"type": "spin"})
+
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.05, "end_sec": 2.2, "punch_scale": 1.0, "anchor_y": 0.50, "motion": {"type": "pan_left", "rate_per_sec": 0.04}, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 0, "start_sec": 2.40, "end_sec": 4.6, "punch_scale": 1.18, "anchor_y": 0.58, "motion": {"type": "pan_right", "rate_per_sec": 0.05}, "audio_path": "b1.wav"},
+            {"beat_index": 2, "clip": 0, "start_sec": 4.80, "end_sec": 6.8, "punch_scale": 1.30, "anchor_y": 0.62, "motion": {"type": "hold", "rate_per_sec": 0.0}, "audio_path": "b2.wav"},
+        ]
+        parts, out_lbl = make_timelapse.build_punch_cut_filters("vbase", "vpunch", tracks, expected_dur=7.35)
+        self.assertEqual(out_lbl, "vpunch")
+        joined = ";".join(parts)
+        self.assertNotIn("zoompan", joined)
+        # scale=1.0인 pan_left 비트도 검은 여백 없이 최소 1.12x(delta 0.1200) 오버캔 확보 + 동적 가로 crop
+        self.assertIn("0.1200*gte(t,0.000)*lt(t,2.400)", joined)
+        self.assertIn("'(iw-1080)*(", joined)
+        # pan_left는 감소(-), pan_right는 증가(+)
+        self.assertRegex(joined, r"max\(0\.0000,0\.\d+-\d+\.\d+\*\(t-0\.000\)\)")
+        self.assertRegex(joined, r"max\(0\.0000,0\.\d+\+\d+\.\d+\*\(t-2\.400\)\)")
+        # hold 비트는 시간 변화 없이 고정 배율(0.3000) 유지
+        self.assertIn("0.3000*gte(t,4.800)", joined)
+
+        metrics = make_timelapse.compute_beat_metrics(tracks, total_duration_sec=7.35)
+        self.assertIn("pan_left", metrics["beats"][0]["motion"])
+        self.assertIn("pan_right", metrics["beats"][1]["motion"])
+        self.assertEqual(metrics["beats"][2]["motion"], "hold")
+
+    def test_opening_ground_default_and_preview_end_timeline_and_filters(self):
+        # ep001/ep002 기본값 opening="ground"
+        for ep in ("ep001.json", "ep002.json"):
+            ep_path = os.path.join(os.path.dirname(__file__), "..", "jobs", "timelapse", ep)
+            loaded = make_timelapse.load_job(os.path.dirname(ep_path), job_path=ep_path)
+            self.assertEqual(loaded["opening"], "ground")
+
+        with tempfile.TemporaryDirectory() as td:
+            bad_path = os.path.join(td, "bad_open.json")
+            with open(bad_path, "w", encoding="utf-8") as f:
+                json.dump({"title": "Bad Opening", "opening": "flashback"}, f)
+            with self.assertRaises(ValueError):
+                make_timelapse.load_job(td, job_path=bad_path)
+
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        plan_ground = make_timelapse.build_filter_complex(infos, opening="ground")
+        plan_prev = make_timelapse.build_filter_complex(infos, opening="preview_end")
+        self.assertEqual(plan_ground["opening"], "ground")
+        self.assertEqual(plan_ground["opening_preview_sec"], 0.0)
+        self.assertEqual(plan_ground["segment_windows"][0][0], 0.0)
+
+        self.assertEqual(plan_prev["opening"], "preview_end")
+        self.assertAlmostEqual(plan_prev["opening_preview_sec"], 1.0, places=2)
+        self.assertAlmostEqual(plan_prev["expected_duration_sec"], plan_ground["expected_duration_sec"] + 1.0, places=2)
+        self.assertAlmostEqual(plan_prev["segment_windows"][0][0], 1.0, places=2)
+        self.assertIn("[v6_raw]split=2[v6][vopen_src]", plan_prev["filter_complex"])
+        self.assertIn("[vopen][aopen][vbody_open][abody_open]concat=n=2:v=1:a=1[vopened][aopened]", plan_prev["filter_complex"])
+
+        # opening_preview_sec=1.0일 때 첫 비트 펀치컷은 t>=1.000부터 시작해 앞 1초 미리보기를 건드리지 않음
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 1.05, "end_sec": 3.0, "punch_scale": 1.18, "anchor_y": 0.58, "motion": None, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 0, "start_sec": 3.20, "end_sec": 5.2, "punch_scale": 1.0, "anchor_y": 0.50, "motion": None, "audio_path": "b1.wav"},
+        ]
+        plan_prev_beats = make_timelapse.build_filter_complex(infos, narration_tracks=tracks, opening="preview_end")
+        self.assertIn("0.1800*gte(t,1.000)*lt(t,3.200)", plan_prev_beats["filter_complex"])
+
+    def test_variety_check_warns_only_when_more_than_2_match_previous_episode(self):
+        # 실제 ep001 vs ep002: overlay_layout(full) + opening(ground) 2개만 같고 clip/source가 달라 경고 없음
+        ep002_path = os.path.join(os.path.dirname(__file__), "..", "jobs", "timelapse", "ep002.json")
+        ep002 = make_timelapse.load_job(os.path.dirname(ep002_path), job_path=ep002_path)
+        res_real = make_timelapse.check_episode_variety(ep002, job_path=ep002_path)
+        self.assertTrue(res_real["checked"])
+        self.assertEqual(res_real["prev_id"], "ep001")
+        self.assertEqual(res_real["match_count"], 2)
+        self.assertFalse(res_real["warn"])
+
+        def _make_ep(ep_id, layout="full", ov_clip=3, src_clips=(2, 4), opening="ground"):
+            beats = []
+            for c in range(7):
+                entry = {"clip": c, "text": f"Clip {c} beat."}
+                if c in src_clips:
+                    entry["source"] = "alt_low"
+                beats.append(entry)
+            return {
+                "id": ep_id,
+                "title": f"Episode {ep_id}",
+                "opening": opening,
+                "overlays": [{"id": "d1", "type": "cross_section", "layout": layout, "start_beat": ov_clip, "end_beat": ov_clip}],
+                "beats": beats,
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "ep001.json")
+            p2 = os.path.join(td, "ep002.json")
+            p3 = os.path.join(td, "ep003.json")
+            p4 = os.path.join(td, "ep004.json")
+            with open(p1, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep001", layout="full", ov_clip=3, src_clips=(2, 4), opening="ground"), f)
+            # ep002: ep001과 3개 일치(layout, ov_clip, opening) -> VARIETY WARN
+            with open(p2, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep002", layout="full", ov_clip=3, src_clips=(1, 5), opening="ground"), f)
+            # ep003: ep002와 4개 모두 일치 -> VARIETY WARN
+            with open(p3, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep003", layout="full", ov_clip=3, src_clips=(1, 5), opening="ground"), f)
+            # ep004: ep003과 1개만 일치(ov_clip만 같음) -> 경고 없음
+            with open(p4, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep004", layout="inset", ov_clip=3, src_clips=(0, 6), opening="preview_end"), f)
+
+            j1 = make_timelapse.load_job(td, job_path=p1)
+            j2 = make_timelapse.load_job(td, job_path=p2)
+            j3 = make_timelapse.load_job(td, job_path=p3)
+            j4 = make_timelapse.load_job(td, job_path=p4)
+
+            c1 = make_timelapse.check_episode_variety(j1, job_path=p1)
+            self.assertFalse(c1["checked"])
+            self.assertFalse(c1["warn"])
+
+            c2 = make_timelapse.check_episode_variety(j2, job_path=p2)
+            self.assertTrue(c2["checked"])
+            self.assertEqual(c2["prev_id"], "ep001")
+            self.assertEqual(c2["match_count"], 3)
+            self.assertTrue(c2["warn"])
+            self.assertIn("VARIETY WARN", c2["message"])
+
+            c3 = make_timelapse.check_episode_variety(j3, job_path=p3)
+            self.assertEqual(c3["prev_id"], "ep002")
+            self.assertEqual(c3["match_count"], 4)
+            self.assertTrue(c3["warn"])
+            self.assertIn("VARIETY WARN", c3["message"])
+
+            c4 = make_timelapse.check_episode_variety(j4, job_path=p4)
+            self.assertEqual(c4["prev_id"], "ep003")
+            self.assertLessEqual(c4["match_count"], 2)
+            self.assertFalse(c4["warn"])
+
 
 @unittest.skipUnless(_has_ffmpeg(), "ffmpeg가 설치되어 있지 않아 더미 클립 합치기 시험을 건너뜀")
 class TimelapseFFmpegIntegrationTest(unittest.TestCase):
@@ -1784,6 +2047,102 @@ class TimelapseFFmpegIntegrationTest(unittest.TestCase):
             # 클립 경계 공백이 완만한 배속 맞춤으로 크게 줄어듦
             self.assertLessEqual(bm["max_boundary_gap_sec"], 0.70)
             self.assertIn("Anchor Y", make_timelapse.format_beat_metrics_markdown(bm))
+
+    def test_merge_7_clips_variety_layouts_pan_hold_and_preview_end(self):
+        # 새 연출 옵션(opening=preview_end, layout=inset/split/reveal_end, motion=pan_left/pan_right/hold, VARIETY WARN) FFmpeg 통합 검증
+        beats = []
+        scales = [1.0, 1.18, 1.3]
+        anchors = [0.5, 0.58, 0.62]
+        for c in range(7):
+            for j in range(2):
+                bi = c * 2 + j
+                entry = {
+                    "clip": c,
+                    "text": f"Clip {c} beat {j + 1} line.",
+                    "scale": scales[bi % 3],
+                    "anchor_y": anchors[bi % 3],
+                    "callout": None,
+                }
+                if bi == 2:
+                    entry["motion"] = {"type": "pan_left", "rate_per_sec": 0.05}
+                elif bi == 4:
+                    entry["motion"] = {"type": "pan_right", "rate_per_sec": 0.05}
+                elif bi == 6:
+                    entry["motion"] = {"type": "hold"}
+                beats.append(entry)
+
+        def fake_tts(text, out_prefix, voice):
+            wav_path = f"{out_prefix}.wav"
+            _make_dummy_speech_wav(wav_path, duration=1.2, freq=540)
+            return {"path": wav_path, "engine": "mock-tts", "voice": voice}
+
+        colors = ["0x102040", "0x203050", "0x304060", "0x405070", "0x506080", "0x607090", "0xcc3322"]
+        with tempfile.TemporaryDirectory() as td:
+            for i in range(7):
+                _make_dummy_clip(
+                    os.path.join(td, f"clip_{i}.mp4"),
+                    duration=3.5,
+                    width=720,
+                    height=1280,
+                    color=colors[i],
+                    freq=220 + i * 30,
+                )
+            # 직전 편(ep001.json)과 3개 일치시켜 VARIETY WARN 로그 출력(경고만, 렌더 정상 통과) 검증
+            job_prev = {
+                "id": "ep001",
+                "title": "Previous Episode",
+                "opening": "preview_end",
+                "overlays": [
+                    {"id": "ov_in", "type": "cross_section", "layout": "inset", "variant": "desert_windcatcher", "start_beat": 2, "end_beat": 3, "duration_sec": 2.0},
+                    {"id": "ov_sp", "type": "cross_section", "layout": "split", "variant": "desert_windcatcher", "start_beat": 6, "end_beat": 7, "duration_sec": 2.0},
+                    {"id": "ov_rv", "type": "cross_section", "layout": "reveal_end", "variant": "desert_windcatcher", "duration_sec": 2.0},
+                ],
+                "beats": beats,
+            }
+            job_cur = dict(job_prev, id="ep002", title="Current Variety Episode")
+            p1 = os.path.join(td, "ep001.json")
+            p2 = os.path.join(td, "ep002.json")
+            with open(p1, "w", encoding="utf-8") as f:
+                json.dump(job_prev, f)
+            with open(p2, "w", encoding="utf-8") as f:
+                json.dump(job_cur, f)
+
+            out_path = os.path.join(td, "out_variety.mp4")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                res = make_timelapse.process_folder(td, output_path=out_path, job_path=p2, dry_run=True, tts_fn=fake_tts)
+
+            self.assertIn("VARIETY WARN", buf.getvalue())
+            self.assertTrue(res["variety_check"]["warn"])
+            r = res["render"]
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(r["width"], 1080)
+            self.assertEqual(r["height"], 1920)
+            self.assertEqual(r["opening"], "preview_end")
+            self.assertAlmostEqual(r["opening_preview_sec"], 1.0, delta=0.05)
+            self.assertEqual(r["overlay_count"], 3)
+            self.assertEqual([ov["layout"] for ov in r["overlays"]], ["inset", "split", "reveal_end"])
+            self.assertEqual(r["beat_metrics"]["fit_status"], "pass")
+
+            # t=0.25s 첫 화면이 마지막 클립(clip_6, 빨간색 0xcc3322)이고, t=1.35s는 clip_0(파란색 0x102040)인지 픽셀 검증
+            ffmpeg = make_timelapse.find_ffmpeg()
+            from PIL import Image
+
+            f_open = os.path.join(td, "frame_open.png")
+            f_body = os.path.join(td, "frame_body.png")
+            for ts, dst in ((0.25, f_open), (1.35, f_body)):
+                p = subprocess.run(
+                    [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{ts:.2f}", "-i", out_path, "-frames:v", "1", dst],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(p.returncode, 0, p.stderr[-200:])
+            with Image.open(f_open) as im_open, Image.open(f_body) as im_body:
+                r0, g0, b0 = im_open.convert("RGB").getpixel((540, 1200))
+                r1, g1, b1 = im_body.convert("RGB").getpixel((540, 1200))
+                # clip_6(붉은색)은 R > B, clip_0(푸른색)은 B > R
+                self.assertGreater(r0, b0 + 60, f"expected preview_end red frame at 0.25s, got {(r0, g0, b0)}")
+                self.assertGreater(b1, r1 + 15, f"expected clip_0 blue frame at 1.35s, got {(r1, g1, b1)}")
 
 
 if __name__ == "__main__":
