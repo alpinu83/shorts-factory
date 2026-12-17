@@ -102,6 +102,8 @@ DEFAULT_DIAGRAM_DURATION_SEC = 3.0
 DEFAULT_DIAGRAM_BG_ALPHA = 212
 DEFAULT_OVERLAY_LAYOUT = "full"
 OVERLAY_LAYOUTS = ("full", "inset", "split", "reveal_end")
+DEFAULT_INSET_POSITION = "top_right"
+INSET_POSITIONS = ("top_right", "top_left", "mid_left")
 DEFAULT_SPLIT_AXIS = "vertical"
 SPLIT_AXES = ("vertical", "horizontal")
 INSET_WIDTH_RATIO = 0.42
@@ -462,6 +464,11 @@ def normalize_overlays(raw, beat_count=0):
             raise ValueError(
                 f"overlays[{idx}].layout은 {', '.join(OVERLAY_LAYOUTS)} 중 하나여야 합니다: {layout!r}"
             )
+        position = str(item.get("position") or DEFAULT_INSET_POSITION).strip().lower()
+        if position not in INSET_POSITIONS:
+            raise ValueError(
+                f"overlays[{idx}].position은 {', '.join(INSET_POSITIONS)} 중 하나여야 합니다: {position!r}"
+            )
         raw_axis = str(item.get("split_axis") or item.get("direction") or DEFAULT_SPLIT_AXIS).strip().lower()
         axis_aliases = {"top_bottom": "vertical", "left_right": "horizontal"}
         split_axis = axis_aliases.get(raw_axis, raw_axis)
@@ -512,6 +519,7 @@ def normalize_overlays(raw, beat_count=0):
                 "id": oid,
                 "type": otype,
                 "layout": layout,
+                "position": position,
                 "split_axis": split_axis,
                 "variant": variant,
                 "labels": norm_labels,
@@ -730,6 +738,8 @@ def load_job(input_dir, job_path=None):
     if opening not in OPENING_MODES:
         raise ValueError(f"opening은 {', '.join(OPENING_MODES)} 중 하나여야 합니다: {opening!r}")
 
+    prev_episode = normalize_prev_episode(raw.get("prev_episode"))
+
     narration = normalize_narration(raw.get("narration"))
     beats = normalize_beats(raw.get("beats"))
     overlays = normalize_overlays(raw.get("overlays"), beat_count=len(beats))
@@ -842,6 +852,7 @@ def load_job(input_dir, job_path=None):
         "tail_silence_max_sec": tail_silence_max_sec,
         "loop": bool(raw.get("loop", True)),
         "opening": opening,
+        "prev_episode": prev_episode,
         "crossfade_sec": crossfade,
         "loop_fade_sec": loop_fade,
         "loop_mode": loop_mode,
@@ -851,19 +862,77 @@ def load_job(input_dir, job_path=None):
     }
 
 
+_UNSET = object()
+
+
+def normalize_prev_episode(raw):
+    """job 최상위 prev_episode('ep002' 또는 'ep002.json') 검증 및 정규화."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"prev_episode는 문자열이어야 합니다: {type(raw).__name__}")
+    text = raw.strip()
+    if not text:
+        return None
+    if "/" in text or "\\" in text or ".." in text:
+        raise ValueError(f"prev_episode 경로에 허용되지 않는 문자가 있습니다: {raw!r}")
+    if text.lower().endswith(".json"):
+        text = text[:-5]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", text):
+        raise ValueError(f"prev_episode 이름이 잘못되었습니다: {raw!r}")
+    return text
+
+
 def _natural_sort_key(text):
     """파일명 자연 정렬 키 (ep009.json < ep010.json)."""
     return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(text))]
 
 
-def find_previous_episode_json(job_path):
-    """같은 폴더의 타임랩스 job JSON 중 직전 편 JSON 경로를 찾아 반환(없으면 None)."""
+def find_previous_episode_json(job_path, prev_episode=_UNSET):
+    """같은 폴더의 타임랩스 job JSON 중 직전 편 JSON 경로를 찾아 반환(없으면 None).
+
+    - prev_episode(예: 'ep002')가 지정되면 같은 폴더에서 해당 파일(<prev_episode>.json 또는 id 일치 파일)을 찾음.
+    - prev_episode가 없을 때만 파일명 자연 정렬 기준 직전 편을 찾음.
+    """
     if not job_path:
         return None
     abs_target = os.path.abspath(job_path)
     folder = os.path.dirname(abs_target)
     if not os.path.isdir(folder):
         return None
+
+    if prev_episode is _UNSET:
+        prev_episode = None
+        if os.path.isfile(abs_target):
+            try:
+                with open(abs_target, encoding="utf-8") as f:
+                    target_raw = json.load(f)
+                if isinstance(target_raw, dict):
+                    prev_episode = target_raw.get("prev_episode")
+            except Exception:  # noqa: BLE001
+                prev_episode = None
+
+    norm_prev = normalize_prev_episode(prev_episode)
+    if norm_prev:
+        target_fname = f"{norm_prev}.json".lower()
+        id_match = None
+        for fname in sorted(os.listdir(folder), key=_natural_sort_key):
+            if not fname.lower().endswith(".json"):
+                continue
+            full = os.path.abspath(os.path.join(folder, fname))
+            if full == abs_target or not os.path.isfile(full):
+                continue
+            if fname.lower() == target_fname:
+                return full
+            if id_match is None:
+                try:
+                    with open(full, encoding="utf-8") as f:
+                        data = json.load(f)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(data, dict) and str(data.get("id") or "").strip().lower() == norm_prev.lower():
+                    id_match = full
+        return id_match
 
     candidates = []
     for fname in os.listdir(folder):
@@ -938,7 +1007,10 @@ def check_episode_variety(job, prev_job=None, job_path=None):
     """직전 편 JSON과 비교해 도해 layout·시작 clip, 시점 클립(source) 자리, opening 중 2개 넘게 같으면 VARIETY WARN 반환(경고만)."""
     resolved_prev_path = None
     if prev_job is None:
-        resolved_prev_path = find_previous_episode_json(job_path or job.get("_job_path"))
+        resolved_prev_path = find_previous_episode_json(
+            job_path or job.get("_job_path"),
+            prev_episode=job.get("prev_episode"),
+        )
         if resolved_prev_path:
             try:
                 prev_job = load_job(os.path.dirname(resolved_prev_path), job_path=resolved_prev_path)
@@ -1903,6 +1975,7 @@ def compute_overlay_layout_geometry(
     height=TARGET_HEIGHT,
     subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
     split_axis=DEFAULT_SPLIT_AXIS,
+    position=DEFAULT_INSET_POSITION,
 ):
     """오버레이 layout(full/inset/split/reveal_end)별 배치 좌표와 안전영역 내 도해 콘텐츠 영역을 계산."""
     w = int(width)
@@ -1913,6 +1986,9 @@ def compute_overlay_layout_geometry(
     norm_axis = str(split_axis or DEFAULT_SPLIT_AXIS).strip().lower()
     if norm_axis not in SPLIT_AXES:
         raise ValueError(f"지원하지 않는 split_axis입니다: {split_axis!r}")
+    norm_pos = str(position or DEFAULT_INSET_POSITION).strip().lower()
+    if norm_pos not in INSET_POSITIONS:
+        raise ValueError(f"지원하지 않는 overlay position입니다: {position!r}")
 
     sub_bounds = compute_subtitle_block_bounds(
         width=w,
@@ -1947,18 +2023,28 @@ def compute_overlay_layout_geometry(
         }
 
     if norm_layout == "inset":
-        # 화면 오른쪽 위 약 40% 작은 창: 자막 아래 + 오른쪽 12% 회피 + 아래 20% 회피
+        # 작은 도해 창(약 42% 폭): position(top_right/top_left/mid_left) 배치, 자막 아래·오른쪽 12%·아래 20% 회피
         inset_w = max(120, int(round(w * INSET_WIDTH_RATIO / 2.0)) * 2)
         inset_w = min(inset_w, (right_safe_px - 40) // 2 * 2)
         inset_h = max(120, int(round(inset_w * 1.08 / 2.0)) * 2)
-        x = max(24, right_safe_px - 10 - inset_w)
+        right_x = max(24, right_safe_px - 10 - inset_w)
+        left_x = min(right_x, max(24, (int(round(w * 0.04)) // 2) * 2))
         min_y = max(int(round(h * 0.225)), sub_bounds["bottom_y"] + 24)
         max_y = max(min_y, bottom_safe_px - 16 - inset_h)
-        y = min(min_y, max_y)
+        if norm_pos == "top_left":
+            x = left_x
+            y = min(min_y, max_y)
+        elif norm_pos == "mid_left":
+            x = left_x
+            y = min(max_y, max(min_y, (min_y + max_y) // 2))
+        else:
+            x = right_x
+            y = min(min_y, max_y)
         if y + inset_h > bottom_safe_px - 12:
             inset_h = max(120, ((bottom_safe_px - 12 - y) // 2) * 2)
         return {
             "layout": "inset",
+            "position": norm_pos,
             "x": x,
             "y": y,
             "panel_w": inset_w,
@@ -2062,6 +2148,7 @@ def render_overlay_diagram_for_layout(
     labels=None,
     subtitle_pos_ratio=DEFAULT_SUBTITLE_POS_RATIO,
     split_axis=DEFAULT_SPLIT_AXIS,
+    position=DEFAULT_INSET_POSITION,
 ):
     """layout(full/inset/split/reveal_end)에 맞는 도해 PNG 생성."""
     norm_layout = str(layout or DEFAULT_OVERLAY_LAYOUT).strip().lower()
@@ -2084,6 +2171,7 @@ def render_overlay_diagram_for_layout(
         height=height,
         subtitle_pos_ratio=subtitle_pos_ratio,
         split_axis=split_axis,
+        position=position,
     )
 
     if norm_layout == "reveal_end":
@@ -3139,6 +3227,7 @@ def resolve_overlay_timings(overlays, tracks, expected_dur, segment_windows=None
     resolved = []
     for ov in overlays:
         layout = str(ov.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+        position = str(ov.get("position") or DEFAULT_INSET_POSITION).strip().lower()
         split_axis = str(ov.get("split_axis") or DEFAULT_SPLIT_AXIS).strip().lower()
         sb = ov.get("start_beat")
         eb = ov.get("end_beat")
@@ -3190,6 +3279,7 @@ def resolve_overlay_timings(overlays, tracks, expected_dur, segment_windows=None
                 "id": ov["id"],
                 "type": ov["type"],
                 "layout": layout,
+                "position": position,
                 "split_axis": split_axis,
                 "variant": ov.get("variant", DIAGRAM_VARIANT_ARCTIC),
                 "labels": list(ov.get("labels") or DIAGRAM_LABELS_BY_VARIANT.get(ov.get("variant", DIAGRAM_VARIANT_ARCTIC), DIAGRAM_LABELS)),
@@ -3884,6 +3974,7 @@ def build_filter_complex(
             ov_s = float(ov["start_sec"])
             ov_e = float(ov["end_sec"])
             layout = str(ov.get("layout") or DEFAULT_OVERLAY_LAYOUT).strip().lower()
+            position = str(ov.get("position") or DEFAULT_INSET_POSITION).strip().lower()
             split_axis = str(ov.get("split_axis") or DEFAULT_SPLIT_AXIS).strip().lower()
             geom = compute_overlay_layout_geometry(
                 layout=layout,
@@ -3891,6 +3982,7 @@ def build_filter_complex(
                 height=height,
                 subtitle_pos_ratio=subtitle_pos_ratio,
                 split_axis=split_axis,
+                position=position,
             )
             if layout == "inset":
                 parts.append(f"[{ov_in}:v]scale={geom['panel_w']}:{geom['panel_h']},format=rgba[vov_{k}]")
@@ -4176,6 +4268,7 @@ def merge_clips(
                             labels=ov.get("labels"),
                             subtitle_pos_ratio=effective_sub_ratio,
                             split_axis=ov.get("split_axis", DEFAULT_SPLIT_AXIS),
+                            position=ov.get("position", DEFAULT_INSET_POSITION),
                         )
                     ov["path"] = ov_png
         elif any(line.strip() for line in narration_lines):

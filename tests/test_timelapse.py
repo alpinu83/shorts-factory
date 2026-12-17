@@ -1653,6 +1653,164 @@ class TimelapseUnitTest(unittest.TestCase):
             self.assertLessEqual(c4["match_count"], 2)
             self.assertFalse(c4["warn"])
 
+    def test_variety_check_uses_explicit_prev_episode_before_filename_order(self):
+        # 실제 공개 순서(EP-002→EP-008→EP-006→EP-005...)처럼 파일명 순과 다를 때 prev_episode 우선 비교 검증
+        def _make_ep(ep_id, layout="full", ov_clip=3, src_clips=(2, 4), opening="ground", prev_episode=None):
+            beats = []
+            for c in range(7):
+                entry = {"clip": c, "text": f"Clip {c} beat."}
+                if c in src_clips:
+                    entry["source"] = "alt_low"
+                beats.append(entry)
+            obj = {
+                "id": ep_id,
+                "title": f"Episode {ep_id}",
+                "opening": opening,
+                "overlays": [{"id": "d1", "type": "cross_section", "layout": layout, "start_beat": ov_clip, "end_beat": ov_clip}],
+                "beats": beats,
+            }
+            if prev_episode is not None:
+                obj["prev_episode"] = prev_episode
+            return obj
+
+        with tempfile.TemporaryDirectory() as td:
+            p2 = os.path.join(td, "ep002.json")
+            p5 = os.path.join(td, "ep005.json")
+            p6 = os.path.join(td, "ep006.json")
+            p7 = os.path.join(td, "ep007.json")
+            p8 = os.path.join(td, "ep008.json")
+            p_missing = os.path.join(td, "ep009.json")
+
+            # ep002: full, clip 3, src (2,4), ground
+            with open(p2, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep002", layout="full", ov_clip=3, src_clips=(2, 4), opening="ground"), f)
+            # ep005: ep006과 4개 일치하지만 prev_episode 미지정(파일명 순으로 ep002와 비교)
+            with open(p5, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep005", layout="split", ov_clip=5, src_clips=(1, 5), opening="preview_end"), f)
+            # ep006: 공개 순서상 직전 편이 ep008(파일명상 뒤쪽) — ep005와 4개 일치해도 ep008과 비교해 경고 없음
+            with open(p6, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep006", layout="split", ov_clip=5, src_clips=(1, 5), opening="preview_end", prev_episode="ep008.json"), f)
+            # ep007: ep008과 0개 일치(파일명상 직전)
+            with open(p7, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep007", layout="inset", ov_clip=1, src_clips=(0, 6), opening="preview_end"), f)
+            # ep008: prev_episode="ep002" 지정 -> ep007 대신 ep002와 비교해 3개 일치 VARIETY WARN
+            with open(p8, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep008", layout="full", ov_clip=3, src_clips=(1, 4), opening="ground", prev_episode="ep002"), f)
+            # 존재하지 않는 prev_episode 지정 시 파일명 순으로 폴백하지 않고 미점검 반환
+            with open(p_missing, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("ep009", layout="full", ov_clip=3, src_clips=(1, 4), opening="ground", prev_episode="ep999"), f)
+
+            j5 = make_timelapse.load_job(td, job_path=p5)
+            j6 = make_timelapse.load_job(td, job_path=p6)
+            j8 = make_timelapse.load_job(td, job_path=p8)
+            j9 = make_timelapse.load_job(td, job_path=p_missing)
+
+            self.assertIsNone(j5["prev_episode"])
+            self.assertEqual(j6["prev_episode"], "ep008")
+            self.assertEqual(j8["prev_episode"], "ep002")
+
+            c8 = make_timelapse.check_episode_variety(j8, job_path=p8)
+            self.assertTrue(c8["checked"])
+            self.assertEqual(c8["prev_id"], "ep002")
+            self.assertEqual(c8["match_count"], 3)
+            self.assertTrue(c8["warn"])
+            self.assertIn("VARIETY WARN", c8["message"])
+
+            c6 = make_timelapse.check_episode_variety(j6, job_path=p6)
+            self.assertTrue(c6["checked"])
+            self.assertEqual(c6["prev_id"], "ep008")
+            self.assertEqual(c6["match_count"], 0)
+            self.assertFalse(c6["warn"])
+
+            # prev_episode 생략 시 기존 파일명 순(ep005 -> ep002) 유지
+            c5 = make_timelapse.check_episode_variety(j5, job_path=p5)
+            self.assertTrue(c5["checked"])
+            self.assertEqual(c5["prev_id"], "ep002")
+
+            # 지정한 prev_episode 파일이 없으면 엉뚱한 파일명 직전 편과 비교하지 않음
+            c9 = make_timelapse.check_episode_variety(j9, job_path=p_missing)
+            self.assertFalse(c9["checked"])
+            self.assertFalse(c9["warn"])
+
+            # 경로 이탈 prev_episode 거부
+            bad_prev = os.path.join(td, "bad_prev.json")
+            with open(bad_prev, "w", encoding="utf-8") as f:
+                json.dump(_make_ep("bad", prev_episode="../ep002"), f)
+            with self.assertRaises(ValueError):
+                make_timelapse.load_job(td, job_path=bad_prev)
+
+    def test_inset_overlay_positions_safe_zones_and_filter_coords(self):
+        # overlays[].position 기본값 top_right, top_left/mid_left 정규화 및 잘못된 값 거부
+        norm = make_timelapse.normalize_overlays(
+            [
+                {"id": "ov_def", "type": "cross_section", "layout": "inset", "start_beat": 1},
+                {"id": "ov_tl", "type": "cross_section", "layout": "inset", "position": "top_left", "start_beat": 2},
+                {"id": "ov_ml", "type": "cross_section", "layout": "inset", "position": "mid_left", "start_beat": 3},
+            ],
+            beat_count=6,
+        )
+        self.assertEqual([o["position"] for o in norm], ["top_right", "top_left", "mid_left"])
+
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_overlays(
+                [{"type": "cross_section", "layout": "inset", "position": "bottom_right", "start_beat": 1}],
+                beat_count=6,
+            )
+
+        w, h = 1080, 1920
+        right_limit = math.floor(w * 0.88)
+        bottom_limit = math.floor(h * 0.80)
+        for sub_ratio in (0.15, 0.18):
+            sub_bounds = make_timelapse.compute_subtitle_block_bounds(w, h, subtitle_pos_ratio=sub_ratio, line_count=2)
+            geoms = {}
+            for pos in ("top_right", "top_left", "mid_left"):
+                geom = make_timelapse.compute_overlay_layout_geometry(
+                    layout="inset", width=w, height=h, subtitle_pos_ratio=sub_ratio, position=pos
+                )
+                geoms[pos] = geom
+                cx0, cy0, cx1, cy1 = geom["content_box"]
+                self.assertEqual(geom["position"], pos)
+                self.assertGreaterEqual(cx0, 0)
+                self.assertLessEqual(cx1, right_limit)
+                self.assertLessEqual(cy1, bottom_limit)
+                self.assertGreater(cy0, sub_bounds["bottom_y"] + 15)
+
+            # top_left는 왼쪽 절반(바람탑 중앙-우측 회피), top_right와 같은 상단 y
+            self.assertLess(geoms["top_left"]["x"], w * 0.10)
+            self.assertLess(geoms["top_left"]["content_box"][2], w * 0.50)
+            self.assertEqual(geoms["top_left"]["y"], geoms["top_right"]["y"])
+            self.assertGreater(geoms["top_right"]["x"], w * 0.40)
+            # mid_left는 왼쪽 정렬 + top_left보다 아래 중앙 안전영역에 위치
+            self.assertEqual(geoms["mid_left"]["x"], geoms["top_left"]["x"])
+            self.assertGreater(geoms["mid_left"]["y"], geoms["top_left"]["y"] + 200)
+
+        # resolve_overlay_timings 및 build_filter_complex에 position 좌표가 그대로 반영되는지 확인
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.1, "end_sec": 2.0, "punch_scale": 1.0, "anchor_y": 0.5, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 1, "start_sec": 8.0, "end_sec": 11.0, "punch_scale": 1.18, "anchor_y": 0.5, "audio_path": "b1.wav"},
+        ]
+        resolved = make_timelapse.resolve_overlay_timings(
+            [{"id": "tl1", "type": "cross_section", "layout": "inset", "position": "top_left", "start_beat": 1, "end_beat": 1, "duration_sec": 2.5}],
+            tracks,
+            expected_dur=54.6,
+        )
+        self.assertEqual(resolved[0]["position"], "top_left")
+
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        for pos in ("top_right", "top_left", "mid_left"):
+            expected_geom = make_timelapse.compute_overlay_layout_geometry(
+                layout="inset", width=w, height=h, subtitle_pos_ratio=0.15, position=pos
+            )
+            plan = make_timelapse.build_filter_complex(
+                infos,
+                narration_tracks=tracks,
+                overlay_inputs=[
+                    {"id": f"in_{pos}", "type": "cross_section", "layout": "inset", "position": pos, "start_sec": 8.0, "end_sec": 10.5}
+                ],
+                subtitle_pos_ratio=0.15,
+            )
+            self.assertIn(f"overlay={expected_geom['x']}:{expected_geom['y']}:", plan["filter_complex"])
+
 
 @unittest.skipUnless(_has_ffmpeg(), "ffmpeg가 설치되어 있지 않아 더미 클립 합치기 시험을 건너뜀")
 class TimelapseFFmpegIntegrationTest(unittest.TestCase):
