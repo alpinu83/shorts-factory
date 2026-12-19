@@ -1,0 +1,287 @@
+{
+  "id": "ep008",
+  "title": "Building a Storm House From a Giant Balloon | AI Concept Timelapse",
+  "description": "AI-generated concept timelapse. Not a real construction project.\n\nAirform domes: a fabric membrane is inflated on a ring foundation and used as the formwork. Foam insulation is sprayed inside, steel reinforcement is attached, and layers of sprayed concrete (shotcrete) build up the shell, while the membrane stays as the outer skin. A rounded shell has no roof edges or eaves for wind to lift.",
+  "hashtags": [
+    "#timelapse",
+    "#engineering",
+    "#AIvideo",
+    "#domehouse"
+  ],
+  "prev_episode": "ep002",
+  "opening": "preview_end",
+  "sound_cues": [
+    {
+      "at": "00:00",
+      "cue": "waves and palm wind",
+      "note": "파도·야자수 바람"
+    },
+    {
+      "at": "00:08",
+      "cue": "excavator",
+      "note": "굴착기"
+    },
+    {
+      "at": "00:16",
+      "cue": "blower fan humming",
+      "note": "송풍기 웅(풍선 부풂)"
+    },
+    {
+      "at": "00:24",
+      "cue": "spray rig hissing",
+      "note": "분사기 쉭"
+    },
+    {
+      "at": "00:40",
+      "cue": "hammers and doors",
+      "note": "망치·문"
+    },
+    {
+      "at": "00:48",
+      "cue": "storm outside, calm inside",
+      "note": "폭풍·실내 정적"
+    }
+  ],
+  "zoom_tiers": [
+    1,
+    1.18,
+    1.3
+  ],
+  "anchor_y_tiers": [
+    0.35,
+    0.5,
+    0.62
+  ],
+  "overlays": [
+    {
+      "id": "airform_shell_diagram",
+      "type": "cross_section",
+      "layout": "reveal_end",
+      "variant": "airform_dome",
+      "labels": [
+        "FABRIC",
+        "FOAM",
+        "STEEL",
+        "CONCRETE"
+      ],
+      "duration_sec": 2.8,
+      "bg_alpha": 212
+    }
+  ],
+  "beats": [
+    {
+      "clip": 0,
+      "text": "This concrete house started as a giant balloon.",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "Why would anyone build with a balloon?",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 0,
+      "text": "First, a round concrete ring is poured.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "Storms here can rip roofs off at the edges.",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "Square houses give the wind corners to grab.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "source": "alt_orbit",
+      "source_start": 0,
+      "callout": null
+    },
+    {
+      "clip": 1,
+      "text": "And curved wooden molds take weeks to build.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "source": "alt_orbit",
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "So the mold is made of air.",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 2,
+      "text": "A fan inflates the fabric into a dome.",
+      "scale": 1.3,
+      "anchor_y": 0.58,
+      "motion": {
+        "type": "pull_out",
+        "rate_per_sec": 0.04
+      },
+      "callout": {
+        "text": "AIRFORM",
+        "kind": "label",
+        "x_ratio": 0.66,
+        "y_ratio": 0.26,
+        "target_y_ratio": 0.56,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 2,
+      "text": "It stays up while the crew works inside.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 3,
+      "text": "So what happens inside the balloon?",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "motion": {
+        "type": "push_in",
+        "rate_per_sec": 0.06
+      },
+      "callout": null
+    },
+    {
+      "clip": 3,
+      "text": "Foam is sprayed on, then steel bars.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": {
+        "text": "FOAM + STEEL",
+        "kind": "label",
+        "x_ratio": 0.4,
+        "y_ratio": 0.26,
+        "target_y_ratio": 0.6,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 3,
+      "text": "Then layers of sprayed concrete harden.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": {
+        "text": "SPRAYED CONCRETE",
+        "kind": "label",
+        "x_ratio": 0.44,
+        "y_ratio": 0.26,
+        "target_y_ratio": 0.62,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 4,
+      "text": "The fabric stays on as the outer skin.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "Doors and windows are cut through the shell.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 4,
+      "text": "No corners and no eaves for wind to catch.",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "source": "alt_low",
+      "source_start": 0,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Then the garden grows back around it.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "motion": {
+        "type": "pan_right",
+        "rate_per_sec": 0.04
+      },
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "Furniture goes in, and life moves in.",
+      "scale": 1.3,
+      "anchor_y": 0.62,
+      "callout": null
+    },
+    {
+      "clip": 5,
+      "text": "And then the storm season arrives.",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "Palms bend and rain hammers the coast.",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "callout": null
+    },
+    {
+      "clip": 6,
+      "text": "The wind slides around the smooth dome.",
+      "scale": 1,
+      "anchor_y": 0.5,
+      "callout": {
+        "text": "WIND →",
+        "kind": "arrow",
+        "direction": "right",
+        "x_ratio": 0.3,
+        "y_ratio": 0.3,
+        "target_y_ratio": 0.55,
+        "duration_sec": 1.8
+      }
+    },
+    {
+      "clip": 6,
+      "text": "Would you ride out a storm in here?",
+      "scale": 1.18,
+      "anchor_y": 0.58,
+      "motion": {
+        "type": "hold",
+        "rate_per_sec": 0
+      },
+      "callout": null
+    }
+  ],
+  "voice": "en-US-AndrewNeural",
+  "tts_rate": "-8%",
+  "duck_db": -12,
+  "max_narration_speed": 1.15,
+  "subtitle_max_chars": 32,
+  "subtitle_pos_ratio": 0.15,
+  "subtitle_max_chunk_sec": 2,
+  "punch_scale": 1.18,
+  "beat_gap_max_sec": 0.15,
+  "clip_boundary_gap_max_sec": 0.2,
+  "tail_silence_max_sec": 0.4,
+  "loop": true,
+  "crossfade_sec": 0.15,
+  "loop_fade_sec": 0.5,
+  "loop_mode": "crossfade",
+  "max_duration_sec": 60,
+  "category_id": "28"
+}
