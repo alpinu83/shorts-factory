@@ -1390,6 +1390,91 @@ class TimelapseUnitTest(unittest.TestCase):
                 beat_count=5,
             )
 
+    def test_render_airform_dome_diagram_from_ep008_config(self):
+        # EP-008 job의 airform_dome + reveal_end + 4개 라벨 정규화 및 기본 라벨 확인
+        norm_ep008 = make_timelapse.normalize_overlays(
+            [
+                {
+                    "id": "airform_shell_diagram",
+                    "type": "cross_section",
+                    "layout": "reveal_end",
+                    "variant": "airform_dome",
+                    "labels": ["FABRIC", "FOAM", "STEEL", "CONCRETE"],
+                    "duration_sec": 2.8,
+                    "bg_alpha": 212,
+                }
+            ],
+            beat_count=21,
+        )
+        self.assertEqual(len(norm_ep008), 1)
+        ov = norm_ep008[0]
+        self.assertEqual(ov["variant"], "airform_dome")
+        self.assertEqual(ov["layout"], "reveal_end")
+        self.assertEqual(ov["labels"], ["FABRIC", "FOAM", "STEEL", "CONCRETE"])
+        self.assertIsNone(ov["start_beat"])
+
+        norm_default_labels = make_timelapse.normalize_overlays(
+            [{"type": "cross_section", "layout": "reveal_end", "variant": "airform_dome"}],
+            beat_count=5,
+        )
+        self.assertEqual(norm_default_labels[0]["labels"], ["FABRIC", "FOAM", "STEEL", "CONCRETE"])
+
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as td:
+            out_png = os.path.join(td, "ep008_airform_dome.png")
+            make_timelapse.render_cross_section_diagram(
+                out_png,
+                width=1080,
+                height=1920,
+                bg_alpha=212,
+                variant="airform_dome",
+                labels=["FABRIC", "FOAM", "STEEL", "CONCRETE"],
+            )
+            self.assertTrue(os.path.isfile(out_png))
+            self.assertGreater(os.path.getsize(out_png), 10000)
+
+            with Image.open(out_png) as im:
+                self.assertEqual(im.size, (1080, 1920))
+                self.assertEqual(im.mode, "RGBA")
+                # 자막 자리(위)·오른쪽 12%·아래 20% 안전영역은 도해가 침범하지 않아 바탕 alpha(212) 유지
+                for safe_xy in ((50, 50), (540, 280), (1020, 1000), (540, 1700)):
+                    self.assertEqual(im.getpixel(safe_xy)[3], 212)
+
+                # 반구 4층(바깥→안쪽: 흰 천 → 노란 폼 → 철근 → 회색 콘크리트) 색상 구분 확인
+                # 각도 115도 지점은 바람 화살표·지시선과 겹치지 않는 순수 4층 단면 구간
+                cx_dome, ground_y = 474, 1270
+                rad = math.radians(115.0)
+                p_fabric = im.getpixel((int(round(cx_dome + 318 * math.cos(rad))), int(round(ground_y - 318 * math.sin(rad)))))
+                p_foam = im.getpixel((int(round(cx_dome + 291 * math.cos(rad))), int(round(ground_y - 291 * math.sin(rad)))))
+                p_steel = im.getpixel((int(round(cx_dome + 255 * math.cos(rad))), int(round(ground_y - 255 * math.sin(rad)))))
+                p_concrete = im.getpixel((int(round(cx_dome + 206 * math.cos(rad))), int(round(ground_y - 206 * math.sin(rad)))))
+
+                self.assertGreater(p_fabric[0], 180)
+                self.assertGreater(p_fabric[1], 185)
+                self.assertGreater(p_fabric[2], 190)
+                self.assertGreater(p_foam[0], 170)
+                self.assertGreater(p_foam[1], 140)
+                self.assertGreater(p_foam[0] - p_foam[2], 60)
+                self.assertGreaterEqual(p_steel[2], p_steel[0])
+                self.assertLess(abs(p_concrete[0] - p_concrete[2]), 40)
+
+            reveal_png = os.path.join(td, "ep008_airform_reveal_end.png")
+            make_timelapse.render_overlay_diagram_for_layout(
+                reveal_png,
+                layout="reveal_end",
+                variant="airform_dome",
+                labels=["FABRIC", "FOAM", "STEEL", "CONCRETE"],
+                bg_alpha=212,
+                subtitle_pos_ratio=0.15,
+            )
+            self.assertTrue(os.path.isfile(reveal_png))
+            with Image.open(reveal_png) as rim:
+                self.assertEqual(rim.size, (1080, 1920))
+                self.assertEqual(rim.mode, "RGBA")
+                # reveal_end 왼쪽 시안 악센트 바 확인
+                self.assertGreater(rim.getpixel((1, 960))[2], 200)
+
     def test_overlay_layouts_validation_geometry_safe_zones_and_rendering(self):
         # 기본 layout은 full, ep001/ep002 하위 호환 확인
         norm_def = make_timelapse.normalize_overlays(
