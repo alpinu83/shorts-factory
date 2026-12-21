@@ -112,10 +112,16 @@ DIAGRAM_LABEL_FONT_SIZE = 34
 DIAGRAM_LABELS = ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF")
 DIAGRAM_VARIANT_ARCTIC = "arctic_air_gap"
 DIAGRAM_VARIANT_WINDCATCHER = "desert_windcatcher"
-DIAGRAM_VARIANTS = (DIAGRAM_VARIANT_ARCTIC, DIAGRAM_VARIANT_WINDCATCHER)
+DIAGRAM_VARIANT_AIRFORM_DOME = "airform_dome"
+DIAGRAM_VARIANTS = (
+    DIAGRAM_VARIANT_ARCTIC,
+    DIAGRAM_VARIANT_WINDCATCHER,
+    DIAGRAM_VARIANT_AIRFORM_DOME,
+)
 DIAGRAM_LABELS_BY_VARIANT = {
     DIAGRAM_VARIANT_ARCTIC: DIAGRAM_LABELS,
     DIAGRAM_VARIANT_WINDCATCHER: ("WIND", "EARTH", "SHADE", "AIRFLOW"),
+    DIAGRAM_VARIANT_AIRFORM_DOME: ("FABRIC", "FOAM", "STEEL", "CONCRETE"),
 }
 
 DEFAULT_CALLOUT_X_RATIO = 0.44
@@ -1710,6 +1716,384 @@ def _render_desert_windcatcher_diagram(
     return out_png
 
 
+def _render_airform_dome_diagram(
+    out_png,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
+    labels=None,
+):
+    """EP-008 에어폼 돔(airform dome) 9:16 반구 단면 도해.
+
+    반구 돔 가운데 단면의 4개 층(바깥→안쪽: FABRIC 얇은 흰 막 → FOAM 노란 단열 → STEEL 철근 격자 점·선 →
+    CONCRETE 두꺼운 회색 분사 콘크리트), 아래 원형 콘크리트 링 기초, 바깥 둥근 면을 따라 미끄러지는 바람 화살표 2개,
+    겹치지 않는 4개 라벨을 기존 단면 도해와 동일한 스타일·안전영역 규칙으로 그린다.
+    """
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+
+    w = int(width)
+    h = int(height)
+    sx = w / 1080.0
+    sy = h / 1920.0
+
+    def px(x):
+        return int(round(x * sx))
+
+    def py(y):
+        return int(round(y * sy))
+
+    def pt(x, y):
+        return (px(x), py(y))
+
+    resolved_labels = [str(x).strip().upper() for x in (labels or DIAGRAM_LABELS_BY_VARIANT[DIAGRAM_VARIANT_AIRFORM_DOME])]
+    if len(resolved_labels) != 4:
+        resolved_labels = list(DIAGRAM_LABELS_BY_VARIANT[DIAGRAM_VARIANT_AIRFORM_DOME])
+    lbl_fabric, lbl_foam, lbl_steel, lbl_concrete = resolved_labels
+
+    base = Image.new("RGBA", (w, h), (8, 16, 28, int(bg_alpha)))
+    fill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    label_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    fdraw = ImageDraw.Draw(fill_layer, "RGBA")
+    ldraw = ImageDraw.Draw(line_layer, "RGBA")
+    tdraw = ImageDraw.Draw(label_layer, "RGBA")
+
+    white = (248, 252, 255, 255)
+    white_soft = (225, 238, 250, 175)
+    grid_col = (190, 220, 245, 32)
+    cyan_line = (115, 224, 255, 255)
+    dark_halo = (8, 16, 28, 220)
+
+    fabric_fill = (246, 251, 255, 214)
+    foam_fill = (255, 212, 64, 192)
+    foam_cell_col = (255, 238, 162, 138)
+    steel_band_fill = (128, 164, 204, 108)
+    steel_wire_col = (218, 235, 250, 232)
+    steel_tie_col = (196, 218, 242, 178)
+    steel_dot_fill = (244, 250, 255, 255)
+    steel_dot_ring = (24, 42, 64, 235)
+    concrete_fill = (146, 158, 174, 182)
+    concrete_speck = (214, 226, 240, 84)
+    concrete_dark_speck = (78, 90, 106, 86)
+    interior_fill = (115, 205, 245, 24)
+    footing_fill = (164, 176, 192, 202)
+    ring_arc_fill = (154, 168, 184, 114)
+    ring_arc_edge = (236, 246, 255, 208)
+    soil_fill = (148, 166, 184, 40)
+    soil_hatch = (192, 212, 232, 76)
+
+    label_font_px = max(32, py(DIAGRAM_LABEL_FONT_SIZE))
+    label_font = _load_pil_font(label_font_px)
+    box_h_px = max(56, py(58))
+    pad_x_px = px(18)
+
+    # 안전영역(위 자막 0~520, 오른쪽 12% >=950, 아래 20% >=1536) 안쪽 도해 캔버스: x=68..912, y=560..1480
+    x0, y0, x1, y1 = 68, 560, 912, 1480
+
+    # 반구 돔 중심 및 동심 4층 반지름 (1080x1920 기준)
+    cx_dome = 474
+    ground_y = 1270
+    r_fabric_out = 326
+    r_fabric_in = 310   # FABRIC: 얇은 흰 막 (16px)
+    r_foam_in = 272     # FOAM: 노란 폼 단열 (38px)
+    r_steel_in = 238    # STEEL: 철근 격자 점·선 (34px)
+    r_concrete_in = 174  # CONCRETE: 두꺼운 회색 분사 콘크리트 (64px)
+
+    r_fabric_mid = (r_fabric_out + r_fabric_in) * 0.5
+    r_foam_mid = (r_fabric_in + r_foam_in) * 0.5
+    r_steel_mid = (r_foam_in + r_steel_in) * 0.5
+    r_concrete_mid = (r_steel_in + r_concrete_in) * 0.5
+
+    def _dome_pt(radius, deg):
+        rad = math.radians(deg)
+        return (cx_dome + radius * math.cos(rad), ground_y - radius * math.sin(rad))
+
+    def _arc_pts(radius, deg_start=0.0, deg_end=180.0, steps=96):
+        pts = []
+        for i in range(steps + 1):
+            deg = deg_start + (deg_end - deg_start) * (i / float(steps))
+            x_v, y_v = _dome_pt(radius, deg)
+            pts.append(pt(x_v, y_v))
+        return pts
+
+    def _annulus_poly(r_in, r_out, deg_start=0.0, deg_end=180.0, steps=96):
+        outer = _arc_pts(r_out, deg_start, deg_end, steps=steps)
+        inner = _arc_pts(r_in, deg_end, deg_start, steps=steps)
+        return outer + inner
+
+    # 4개 라벨 배치: 바깥→안쪽(FABRIC·FOAM·STEEL·CONCRETE) 각 층을 겹침 없이 직접 지시
+    label_specs = [
+        (lbl_fabric, 668, 706),
+        (lbl_foam, 784, 822),
+        (lbl_steel, 810, 956),
+        (lbl_concrete, cx_dome, 1200),
+    ]
+
+    min_box_x = px(x0 + 14)
+    max_box_x = px(x1 - 14)
+    label_boxes = []
+    padded_exclude_rects = []
+    margin_px = px(12)
+    for text, lx, ly in label_specs:
+        cx, cy = pt(lx, ly)
+        tb = tdraw.textbbox((cx, cy), text, font=label_font, anchor="mm")
+        bw = max(px(124), (tb[2] - tb[0]) + 2 * pad_x_px)
+        half_w = bw // 2
+        half_h = box_h_px // 2
+        if cx + half_w > max_box_x:
+            cx = max_box_x - half_w
+        if cx - half_w < min_box_x:
+            cx = min_box_x + half_w
+        rect = (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+        label_boxes.append((text, cx, cy, rect))
+        padded_exclude_rects.append(
+            (rect[0] - margin_px, rect[1] - margin_px, rect[2] + margin_px, rect[3] + margin_px)
+        )
+
+    def _hits_any_label(ax, ay, bx, by):
+        return any(_segment_intersects_rect(ax, ay, bx, by, r) for r in padded_exclude_rects)
+
+    # 0) 배경 격자(라벨 상자 뒤 회피) + 모서리 브래킷
+    for gx in range(x0 + 60, x1, 60):
+        a, b = pt(gx, y0 + 16), pt(gx, y1 - 16)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    for gy in range(y0 + 60, y1, 60):
+        a, b = pt(x0 + 16, gy), pt(x1 - 16, gy)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    bracket = 26
+    for bx, by, dx, dy in (
+        (x0, y0, 1, 1),
+        (x1, y0, -1, 1),
+        (x0, y1, 1, -1),
+        (x1, y1, -1, -1),
+    ):
+        ldraw.line([pt(bx, by), pt(bx + dx * bracket, by)], fill=white_soft, width=max(2, px(3)))
+        ldraw.line([pt(bx, by), pt(bx, by + dy * bracket)], fill=white_soft, width=max(2, px(3)))
+
+    # 1) 지반 + 원형 콘크리트 링 기초(circular concrete ring foundation)
+    foot_l_x0 = cx_dome - r_fabric_out - 14   # 134
+    foot_l_x1 = cx_dome - r_concrete_in + 12  # 312
+    foot_r_x0 = cx_dome + r_concrete_in - 12  # 636
+    foot_r_x1 = cx_dome + r_fabric_out + 14   # 814
+    foot_bot_y = ground_y + 64                # 1334
+    slab_bot_y = ground_y + 26                # 1296
+    soil_bot_y = ground_y + 92                # 1362
+
+    # 지반 채우기 및 해칭(양쪽 외곽)
+    fdraw.rectangle([pt(92, ground_y), pt(888, soil_bot_y)], fill=soil_fill)
+    for rx in range(114, 886, 42):
+        # 링 기초 영역 안쪽은 지반 해칭을 약하게 생략해 콘크리트 링이 돋보이게 유지
+        if foot_l_x0 + 8 <= rx <= foot_r_x1 + 12:
+            continue
+        a, b = pt(rx, ground_y + 8), pt(max(94, rx - 28), soil_bot_y - 6)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=soil_hatch, width=max(1, px(2)))
+    ldraw.line([pt(92, ground_y), pt(foot_l_x0, ground_y)], fill=white_soft, width=max(2, px(3)))
+    ldraw.line([pt(foot_r_x1, ground_y), pt(888, ground_y)], fill=white_soft, width=max(2, px(3)))
+
+    # 원형 링 기초의 앞쪽 반원 링 투영(원형 링 형태 강조, y<=1410으로 하단 안전영역 확보)
+    ring_rx_out = (foot_r_x1 - foot_l_x0) * 0.5  # 340
+    ring_ry_out = 74.0
+    ring_rx_in = (foot_r_x0 - foot_l_x1) * 0.5   # 162
+    ring_ry_in = 36.0
+    ring_outer_pts = []
+    ring_inner_pts = []
+    for i in range(65):
+        rad = math.pi * (i / 64.0)  # 0(오른쪽) → pi(왼쪽), 아래쪽으로 볼록
+        ring_outer_pts.append(pt(cx_dome + ring_rx_out * math.cos(rad), foot_bot_y + ring_ry_out * math.sin(rad)))
+        ring_inner_pts.append(pt(cx_dome + ring_rx_in * math.cos(rad), foot_bot_y + ring_ry_in * math.sin(rad)))
+    fdraw.polygon(ring_outer_pts + list(reversed(ring_inner_pts)), fill=ring_arc_fill)
+    ldraw.line(ring_outer_pts, fill=ring_arc_edge, width=max(2, px(3)))
+    ldraw.line(ring_inner_pts, fill=white_soft, width=max(1, px(2)))
+
+    # 실내 바닥 콘크리트 슬래브
+    fdraw.rectangle([pt(foot_l_x1, ground_y), pt(foot_r_x0, slab_bot_y)], fill=concrete_fill)
+    ldraw.rectangle([pt(foot_l_x1, ground_y), pt(foot_r_x0, slab_bot_y)], outline=white_soft, width=max(2, px(2)))
+
+    # 좌·우 원형 콘크리트 링 기초 단면 블록 + 기초 철근 점
+    for fx0, fx1 in ((foot_l_x0, foot_l_x1), (foot_r_x0, foot_r_x1)):
+        fdraw.rectangle([pt(fx0, ground_y), pt(fx1, foot_bot_y)], fill=footing_fill)
+        ldraw.rectangle([pt(fx0, ground_y), pt(fx1, foot_bot_y)], outline=white, width=max(3, px(4)))
+        # 기초 내부 가로 철근선 + 단면 점 3개
+        bar_y = foot_bot_y - 18
+        ldraw.line([pt(fx0 + 18, bar_y), pt(fx1 - 18, bar_y)], fill=steel_wire_col, width=max(1, px(2)))
+        for frac in (0.24, 0.50, 0.76):
+            bx_d = fx0 + (fx1 - fx0) * frac
+            r_d = max(2, px(4))
+            cx_d, cy_d = pt(bx_d, bar_y)
+            ldraw.ellipse([(cx_d - r_d, cy_d - r_d), (cx_d + r_d, cy_d + r_d)], fill=steel_dot_fill, outline=steel_dot_ring, width=1)
+
+    # 2) 실내 공간 채우기(반구 내부) + 바닥선
+    interior_poly = _arc_pts(r_concrete_in, 0.0, 180.0, steps=80)
+    fdraw.polygon(interior_poly, fill=interior_fill)
+    ldraw.line([pt(cx_dome - r_concrete_in, ground_y), pt(cx_dome + r_concrete_in, ground_y)], fill=white, width=max(3, px(3)))
+
+    # 3) 바깥 → 안쪽 4개 동심 반구 층 그리기
+    # 3a) 4층(안쪽): 분사 콘크리트(CONCRETE, 두꺼운 회색 층)
+    fdraw.polygon(_annulus_poly(r_concrete_in, r_steel_in), fill=concrete_fill)
+    # 콘크리트 골재/분사 질감 점·짧은 대각선 (가운데 CONCRETE 지시선 84~96도 구간은 깨끗하게 비움)
+    for deg in range(6, 176, 8):
+        if 82 <= deg <= 98:
+            continue
+        for r_off, is_dark in ((-16, False), (0, True), (16, False)):
+            r_s = r_concrete_mid + r_off + ((deg % 3) - 1) * 3
+            sx_c, sy_c = _dome_pt(r_s, deg + (2 if is_dark else 0))
+            cx_s, cy_s = pt(sx_c, sy_c)
+            sr = max(1, px(2))
+            col = concrete_dark_speck if is_dark else concrete_speck
+            fdraw.ellipse([(cx_s - sr, cy_s - sr), (cx_s + sr, cy_s + sr)], fill=col)
+    ldraw.line(_arc_pts(r_concrete_in), fill=white, width=max(3, px(4)))
+
+    # 3b) 3층: 철근 격자(STEEL, 점·선)
+    fdraw.polygon(_annulus_poly(r_steel_in, r_foam_in), fill=steel_band_fill)
+    # 동심 철근 선 2줄
+    ldraw.line(_arc_pts(r_steel_mid - 7), fill=steel_wire_col, width=max(1, px(2)))
+    ldraw.line(_arc_pts(r_steel_mid + 7), fill=steel_wire_col, width=max(1, px(2)))
+    # 방사형 결속선(격자)
+    for deg in range(8, 176, 12):
+        p_in = pt(*_dome_pt(r_steel_in + 4, deg))
+        p_out = pt(*_dome_pt(r_foam_in - 4, deg))
+        ldraw.line([p_in, p_out], fill=steel_tie_col, width=max(1, px(2)))
+    # 수직 단면 철근 점(원형 도트)
+    dot_r = max(3, px(4.5))
+    for deg in range(5, 178, 10):
+        dx_s, dy_s = pt(*_dome_pt(r_steel_mid, deg))
+        ldraw.ellipse(
+            [(dx_s - dot_r, dy_s - dot_r), (dx_s + dot_r, dy_s + dot_r)],
+            fill=steel_dot_fill,
+            outline=steel_dot_ring,
+            width=max(1, px(1)),
+        )
+    ldraw.line(_arc_pts(r_steel_in), fill=white_soft, width=max(2, px(2)))
+
+    # 3c) 2층: 폼 단열(FOAM, 노란색)
+    fdraw.polygon(_annulus_poly(r_foam_in, r_fabric_in), fill=foam_fill)
+    cell_r = max(2, px(3))
+    for idx_f, deg in enumerate(range(5, 178, 9)):
+        r_cell = r_foam_mid + (-8 if idx_f % 2 == 0 else 8)
+        fx_c, fy_c = pt(*_dome_pt(r_cell, deg))
+        fdraw.ellipse(
+            [(fx_c - cell_r, fy_c - cell_r), (fx_c + cell_r, fy_c + cell_r)],
+            outline=foam_cell_col,
+            width=max(1, px(1)),
+        )
+    ldraw.line(_arc_pts(r_foam_in), fill=white_soft, width=max(2, px(2)))
+
+    # 3d) 1층(바깥): 천 막(FABRIC, 얇은 흰 막)
+    fdraw.polygon(_annulus_poly(r_fabric_in, r_fabric_out), fill=fabric_fill)
+    ldraw.line(_arc_pts(r_fabric_in), fill=(210, 224, 240, 215), width=max(1, px(2)))
+    ldraw.line(_arc_pts(r_fabric_out), fill=white, width=max(3, px(4)))
+
+    # 돔 바닥 양끝 4층 단면 절단선 마감
+    ldraw.line([pt(cx_dome - r_fabric_out, ground_y), pt(cx_dome - r_concrete_in, ground_y)], fill=white, width=max(3, px(3)))
+    ldraw.line([pt(cx_dome + r_concrete_in, ground_y), pt(cx_dome + r_fabric_out, ground_y)], fill=white, width=max(3, px(3)))
+
+    # 4) 바깥 둥근 면을 따라 부드럽게 미끄러지는 바람 화살표 2개 (모서리 없음 강조)
+    arrow_w = max(4, px(5))
+
+    def _draw_streamline(pts_logical, head_len=24.0, head_half_w=12.0):
+        if len(pts_logical) < 2:
+            return
+        tx, ty = pts_logical[-1]
+        px_prev, py_prev = pts_logical[-2]
+        vx, vy = tx - px_prev, ty - py_prev
+        vlen = math.hypot(vx, vy) or 1.0
+        ux, uy = vx / vlen, vy / vlen
+        nx, ny = -uy, ux
+
+        # 선 끝을 화살촉 밑면 안쪽까지만 그려 뾰족한 끝이 깔끔하게 보이도록 정리
+        base_x = tx - ux * (head_len * 0.72)
+        base_y = ty - uy * (head_len * 0.72)
+        shaft_pts = [pt(x, y) for x, y in pts_logical[:-1]] + [pt(base_x, base_y)]
+        ldraw.line(shaft_pts, fill=cyan_line, width=arrow_w, joint="curve")
+
+        wing1 = pt(tx - ux * head_len + nx * head_half_w, ty - uy * head_len + ny * head_half_w)
+        wing2 = pt(tx - ux * head_len - nx * head_half_w, ty - uy * head_len - ny * head_half_w)
+        ldraw.polygon([pt(tx, ty), wing1, wing2], fill=cyan_line)
+
+    def _build_smooth_wind_curve(r_wind, deg_join, deg_end, x_start, lead_t, arc_steps=44):
+        """왼쪽 수평 접근에서 돔 곡면 원호로 꺾임 없이(C1 연속) 미끄러져 올라가는 바람 곡선 생성."""
+        p2x, p2y = _dome_pt(r_wind, deg_join)
+        rad_j = math.radians(deg_join)
+        # 원호 진행 방향(각도 감소 방향) 단위 접선 벡터: (sin(a), cos(a))
+        tx_u, ty_u = math.sin(rad_j), math.cos(rad_j)
+        p1x = p2x - tx_u * lead_t
+        p1y = p2y - ty_u * lead_t
+        p0x = float(x_start)
+        p0y = p1y + 10.0
+
+        pts = []
+        bez_steps = 16
+        for i in range(bez_steps):
+            u = i / float(bez_steps)
+            inv = 1.0 - u
+            bx = inv * inv * p0x + 2.0 * inv * u * p1x + u * u * p2x
+            by = inv * inv * p0y + 2.0 * inv * u * p1y + u * u * p2y
+            pts.append((bx, by))
+        for i in range(arc_steps + 1):
+            deg = deg_join - (deg_join - deg_end) * (i / float(arc_steps))
+            pts.append(_dome_pt(r_wind, deg))
+        return pts
+
+    # 안쪽 바람 흐름: 왼쪽 수평 접근 → 둥근 돔 곡면을 따라 위로 미끄러져 꼭대기를 넘어감
+    r_wind_1 = r_fabric_out + 32  # 358
+    wind_1 = _build_smooth_wind_curve(r_wind_1, deg_join=156.0, deg_end=78.0, x_start=88.0, lead_t=48.0, arc_steps=44)
+    _draw_streamline(wind_1, head_len=24.0, head_half_w=12.0)
+
+    # 바깥쪽 바람 흐름: 더 넓은 반지름으로 부드럽게 꼭대기를 스쳐 지나감
+    r_wind_2 = r_fabric_out + 70  # 396
+    wind_2 = _build_smooth_wind_curve(r_wind_2, deg_join=148.0, deg_end=88.0, x_start=88.0, lead_t=56.0, arc_steps=40)
+    _draw_streamline(wind_2, head_len=24.0, head_half_w=12.0)
+
+    # 5) 각 라벨에서 해당 층 중심까지 겹치지 않는 지시선 + 타깃 점
+    def _draw_leader(start_px, target_logical):
+        tx_p, ty_p = pt(*target_logical)
+        # 밝은 천/노란 폼 위에서도 선명하게 보이도록 얇은 어두운 외곽선 + 흰 지시선
+        ldraw.line([start_px, (tx_p, ty_p)], fill=dark_halo, width=max(5, px(6)))
+        ldraw.line([start_px, (tx_p, ty_p)], fill=white, width=max(2, px(3)))
+        outer_r = max(5, px(7))
+        inner_r = max(3, px(4))
+        ldraw.ellipse([(tx_p - outer_r, ty_p - outer_r), (tx_p + outer_r, ty_p + outer_r)], fill=dark_halo)
+        ldraw.ellipse([(tx_p - inner_r, ty_p - inner_r), (tx_p + inner_r, ty_p + inner_r)], fill=white)
+
+    # FABRIC: 아래쪽 변에서 얇은 흰 막(62도)으로
+    fab_cx, fab_rect = label_boxes[0][1], label_boxes[0][3]
+    _draw_leader((fab_cx - px(24), fab_rect[3] + px(2)), _dome_pt(r_fabric_mid, 62.0))
+
+    # FOAM: 아래쪽 변에서 노란 폼 층(45도)으로
+    foam_cx, foam_rect = label_boxes[1][1], label_boxes[1][3]
+    _draw_leader((foam_cx - px(32), foam_rect[3] + px(2)), _dome_pt(r_foam_mid, 45.0))
+
+    # STEEL: 아래쪽 변에서 철근 격자 층(26도)으로
+    steel_cx, steel_rect = label_boxes[2][1], label_boxes[2][3]
+    _draw_leader((steel_cx - px(30), steel_rect[3] + px(2)), _dome_pt(r_steel_mid, 26.0))
+
+    # CONCRETE: 실내 중앙 라벨 윗변에서 회색 두꺼운 콘크리트 천장 중앙(90도)으로 수직 지시
+    conc_cx, conc_rect = label_boxes[3][1], label_boxes[3][3]
+    _draw_leader((conc_cx, conc_rect[1] - px(2)), _dome_pt(r_concrete_mid, 90.0))
+
+    # 6) 최상단 레이어: 통일된 박스 스타일·단일 글자 크기(>=32px) 라벨 4개
+    border_w = max(2, px(2))
+    for text, cx, cy, rect in label_boxes:
+        tdraw.rectangle(
+            [(rect[0], rect[1]), (rect[2], rect[3])],
+            fill=LABEL_BOX_FILL_RGBA,
+            outline=LABEL_BOX_BORDER_RGBA,
+            width=border_w,
+        )
+        tdraw.text((cx, cy), text, fill=white, font=label_font, anchor="mm")
+
+    out_img = Image.alpha_composite(
+        Image.alpha_composite(Image.alpha_composite(base, fill_layer), line_layer),
+        label_layer,
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    out_img.save(out_png, format="PNG")
+    return out_png
+
+
 def render_cross_section_diagram(
     out_png,
     width=TARGET_WIDTH,
@@ -1723,6 +2107,7 @@ def render_cross_section_diagram(
     variant:
       - 'arctic_air_gap' (기본, EP-001): GAP·STEEL LEGS·BEDROCK·ICE CLIFF + 세로 브래킷 + 바람 화살표
       - 'desert_windcatcher' (EP-002): WIND·EARTH·SHADE·AIRFLOW + 바람탑 공기 흐름 + 두꺼운 흙벽 열 저장
+      - 'airform_dome' (EP-008): FABRIC·FOAM·STEEL·CONCRETE 4층 반구 단면 + 원형 콘크리트 링 기초 + 곡면 바람 화살표
     선·화살표·해칭이 어떤 라벨 상자도 지나가지 않도록 사전에 경계를 계산해 회피한다.
     """
     norm_variant = str(variant or DIAGRAM_VARIANT_ARCTIC).strip().lower()
@@ -1730,6 +2115,14 @@ def render_cross_section_diagram(
         raise ValueError(f"지원하지 않는 단면 도해 variant입니다: {variant!r}")
     if norm_variant == DIAGRAM_VARIANT_WINDCATCHER:
         return _render_desert_windcatcher_diagram(
+            out_png,
+            width=width,
+            height=height,
+            bg_alpha=bg_alpha,
+            labels=labels,
+        )
+    if norm_variant == DIAGRAM_VARIANT_AIRFORM_DOME:
+        return _render_airform_dome_diagram(
             out_png,
             width=width,
             height=height,
