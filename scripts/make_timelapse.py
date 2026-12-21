@@ -113,15 +113,18 @@ DIAGRAM_LABELS = ("GAP", "STEEL LEGS", "BEDROCK", "ICE CLIFF")
 DIAGRAM_VARIANT_ARCTIC = "arctic_air_gap"
 DIAGRAM_VARIANT_WINDCATCHER = "desert_windcatcher"
 DIAGRAM_VARIANT_AIRFORM_DOME = "airform_dome"
+DIAGRAM_VARIANT_LAVA_BARRIER = "lava_barrier"
 DIAGRAM_VARIANTS = (
     DIAGRAM_VARIANT_ARCTIC,
     DIAGRAM_VARIANT_WINDCATCHER,
     DIAGRAM_VARIANT_AIRFORM_DOME,
+    DIAGRAM_VARIANT_LAVA_BARRIER,
 )
 DIAGRAM_LABELS_BY_VARIANT = {
     DIAGRAM_VARIANT_ARCTIC: DIAGRAM_LABELS,
     DIAGRAM_VARIANT_WINDCATCHER: ("WIND", "EARTH", "SHADE", "AIRFLOW"),
     DIAGRAM_VARIANT_AIRFORM_DOME: ("FABRIC", "FOAM", "STEEL", "CONCRETE"),
+    DIAGRAM_VARIANT_LAVA_BARRIER: ("LAVA", "BARRIER", "ASH", "ROOF"),
 }
 
 DEFAULT_CALLOUT_X_RATIO = 0.44
@@ -2094,6 +2097,510 @@ def _render_airform_dome_diagram(
     return out_png
 
 
+def _render_lava_barrier_diagram(
+    out_png,
+    width=TARGET_WIDTH,
+    height=TARGET_HEIGHT,
+    bg_alpha=DEFAULT_DIAGRAM_BG_ALPHA,
+    labels=None,
+):
+    """EP-006 화산 용암 방벽 연구소(lava_barrier) 9:16 2칸 도해.
+
+    왼쪽 평면도(비스듬한 긴 방벽 + 위쪽에서 내려온 용암 화살표가 벽을 따라 옆으로 꺾여 지나감 + 벽 뒤 건물),
+    오른쪽 지붕 단면(완만한 지붕은 재가 쌓임 / 가파른 지붕은 재가 미끄러짐),
+    한 단어 라벨 4개(LAVA·BARRIER·ASH·ROOF)를 inset(구석 창)·full·reveal_end 모두에서 선명하게 읽히도록 그린다.
+    """
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+
+    w = int(width)
+    h = int(height)
+    sx = w / 1080.0
+    sy = h / 1920.0
+
+    def px(x):
+        return int(round(x * sx))
+
+    def py(y):
+        return int(round(y * sy))
+
+    def pt(x, y):
+        return (px(x), py(y))
+
+    resolved_labels = [
+        str(x).strip().upper()
+        for x in (labels or DIAGRAM_LABELS_BY_VARIANT[DIAGRAM_VARIANT_LAVA_BARRIER])
+    ]
+    if len(resolved_labels) != 4:
+        resolved_labels = list(DIAGRAM_LABELS_BY_VARIANT[DIAGRAM_VARIANT_LAVA_BARRIER])
+    lbl_lava, lbl_barrier, lbl_ash, lbl_roof = resolved_labels
+
+    base = Image.new("RGBA", (w, h), (8, 16, 28, int(bg_alpha)))
+    fill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    label_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    fdraw = ImageDraw.Draw(fill_layer, "RGBA")
+    ldraw = ImageDraw.Draw(line_layer, "RGBA")
+    tdraw = ImageDraw.Draw(label_layer, "RGBA")
+
+    white = (248, 252, 255, 255)
+    white_soft = (225, 238, 250, 175)
+    grid_col = (190, 220, 245, 30)
+    divider_col = (182, 212, 238, 130)
+    dark_halo = (8, 16, 28, 230)
+    cyan_line = (115, 224, 255, 255)
+    cyan_soft = (115, 224, 255, 165)
+
+    lava_glow = (255, 76, 22, 86)
+    lava_body = (255, 108, 34, 178)
+    lava_arrow = (255, 152, 46, 255)
+    lava_core = (255, 220, 104, 255)
+    warn_col = (255, 110, 66, 255)
+
+    barrier_lit = (176, 152, 132, 236)
+    barrier_shade = (122, 114, 112, 238)
+    barrier_ridge = (232, 220, 206, 210)
+    barrier_heat = (255, 148, 62, 210)
+
+    pad_fill = (76, 192, 236, 36)
+    building_fill = (42, 66, 94, 220)
+    building_roof_a = (146, 176, 206, 218)
+    building_roof_b = (112, 144, 176, 218)
+    warm_win_fill = (255, 214, 108, 185)
+    warm_win_edge = (255, 232, 154, 250)
+
+    ash_fill = (168, 176, 188, 236)
+    ash_top = (206, 214, 226, 200)
+    ash_speck = (92, 98, 108, 155)
+    ash_light_speck = (232, 238, 246, 170)
+    gentle_roof_fill = (158, 174, 194, 224)
+    steep_roof_fill = (174, 210, 240, 228)
+    ground_fill = (138, 154, 172, 64)
+    badge_bg = (12, 24, 42, 236)
+
+    # inset(약 0.5배 축소)에서도 한 단어 라벨 4개가 또렷이 읽히도록 38px 굵은 폰트 사용
+    label_font_px = max(36, py(38))
+    label_font = _load_pil_font(label_font_px)
+    box_h_px = max(60, py(62))
+    pad_x_px = px(18)
+
+    # 안전영역(위 자막 0~520, 오른쪽 12% >=950, 아래 20% >=1536) 안쪽 도해 캔버스: x=68..912, y=560..1480
+    x0, y0, x1, y1 = 68, 560, 912, 1480
+    div_x = 490  # 2칸 가운데 경계 (왼쪽 84..474 평면도 / 오른쪽 506..896 지붕 단면)
+
+    # 4개 한 단어 라벨: 왼쪽(LAVA, BARRIER), 오른쪽(ASH, ROOF) — 패널별 경계 안쪽으로 클램핑
+    label_specs = [
+        (lbl_lava, 186, 646, x0 + 14, div_x - 14),
+        (lbl_barrier, 206, 1392, x0 + 14, div_x - 14),
+        (lbl_ash, 701, 646, div_x + 14, x1 - 14),
+        (lbl_roof, 701, 1392, div_x + 14, x1 - 14),
+    ]
+
+    label_boxes = []
+    padded_exclude_rects = []
+    margin_px = px(12)
+    for text, lx, ly, panel_min_x, panel_max_x in label_specs:
+        cx, cy = pt(lx, ly)
+        tb = tdraw.textbbox((cx, cy), text, font=label_font, anchor="mm")
+        bw = max(px(124), (tb[2] - tb[0]) + 2 * pad_x_px)
+        half_w = bw // 2
+        half_h = box_h_px // 2
+        min_bx = px(panel_min_x)
+        max_bx = px(panel_max_x)
+        if cx + half_w > max_bx:
+            cx = max_bx - half_w
+        if cx - half_w < min_bx:
+            cx = min_bx + half_w
+        rect = (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+        label_boxes.append((text, cx, cy, rect))
+        padded_exclude_rects.append(
+            (rect[0] - margin_px, rect[1] - margin_px, rect[2] + margin_px, rect[3] + margin_px)
+        )
+
+    def _hits_any_label(ax, ay, bx, by):
+        return any(_segment_intersects_rect(ax, ay, bx, by, r) for r in padded_exclude_rects)
+
+    def _draw_bold_arrow(pts_logical, fill_col, width_logical=9, head_len=28.0, head_half_w=15.0, core_col=None):
+        if len(pts_logical) < 2:
+            return
+        tx, ty = pts_logical[-1]
+        px_prev, py_prev = pts_logical[-2]
+        vx, vy = tx - px_prev, ty - py_prev
+        vlen = math.hypot(vx, vy) or 1.0
+        ux, uy = vx / vlen, vy / vlen
+        nx, ny = -uy, ux
+
+        base_x = tx - ux * (head_len * 0.72)
+        base_y = ty - uy * (head_len * 0.72)
+        shaft_pts = [pt(x, y) for x, y in pts_logical[:-1]] + [pt(base_x, base_y)]
+        wing1 = pt(tx - ux * head_len + nx * head_half_w, ty - uy * head_len + ny * head_half_w)
+        wing2 = pt(tx - ux * head_len - nx * head_half_w, ty - uy * head_len - ny * head_half_w)
+        tip_pt = pt(tx, ty)
+
+        # 어두운 외곽 후광으로 inset 축소 시에도 화살표 윤곽이 또렷하게 유지
+        ldraw.line(shaft_pts, fill=dark_halo, width=max(5, px(width_logical + 5)), joint="curve")
+        ldraw.line(shaft_pts, fill=fill_col, width=max(4, px(width_logical)), joint="curve")
+        ldraw.polygon([tip_pt, wing1, wing2], fill=fill_col, outline=dark_halo)
+        if core_col is not None:
+            ldraw.line(shaft_pts, fill=core_col, width=max(2, px(max(3, width_logical // 2 - 1))), joint="curve")
+
+    def _draw_leader(pts_px, target_logical):
+        tx_p, ty_p = pt(*target_logical)
+        full_pts = list(pts_px) + [(tx_p, ty_p)]
+        ldraw.line(full_pts, fill=dark_halo, width=max(5, px(7)), joint="curve")
+        ldraw.line(full_pts, fill=white, width=max(2, px(3)), joint="curve")
+        outer_r = max(5, px(8))
+        inner_r = max(3, px(4))
+        ldraw.ellipse([(tx_p - outer_r, ty_p - outer_r), (tx_p + outer_r, ty_p + outer_r)], fill=dark_halo)
+        ldraw.ellipse([(tx_p - inner_r, ty_p - inner_r), (tx_p + inner_r, ty_p + inner_r)], fill=white)
+
+    # 0) 배경 격자(라벨 뒤 회피) + 외곽 모서리 브래킷 + 2칸 세로 경계선
+    for gx in range(x0 + 60, x1, 60):
+        a, b = pt(gx, y0 + 16), pt(gx, y1 - 16)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+    for gy in range(y0 + 60, y1, 60):
+        a, b = pt(x0 + 16, gy), pt(x1 - 16, gy)
+        if not _hits_any_label(a[0], a[1], b[0], b[1]):
+            fdraw.line([a, b], fill=grid_col, width=1)
+
+    bracket = 26
+    for bx, by, dx, dy in (
+        (x0, y0, 1, 1),
+        (x1, y0, -1, 1),
+        (x0, y1, 1, -1),
+        (x1, y1, -1, -1),
+    ):
+        ldraw.line([pt(bx, by), pt(bx + dx * bracket, by)], fill=white_soft, width=max(2, px(3)))
+        ldraw.line([pt(bx, by), pt(bx, by + dy * bracket)], fill=white_soft, width=max(2, px(3)))
+
+    # 가운데 2칸 구분 점선 (왼쪽 평면도 | 오른쪽 지붕 단면)
+    for dy_dash in range(588, 1452, 26):
+        ldraw.line([pt(div_x, dy_dash), pt(div_x, min(1452, dy_dash + 14))], fill=divider_col, width=max(2, px(3)))
+
+    # =========================================================================
+    # 왼쪽 칸 (x=84..474, y=584..1456): 평면도 — 비스듬한 긴 방벽 + 용암 꺾임 + 벽 뒤 건물
+    # =========================================================================
+    # 1a) 화산 경사 등고선(위쪽 상류에서 아래로 내려오는 지형 암시)
+    contour_col = (195, 210, 230, 46)
+    for cy_arc, rad_x, rad_y in ((602, 165, 58), (602, 230, 96), (602, 295, 138)):
+        c_pts = []
+        for i in range(25):
+            ang = math.radians(15.0 + 150.0 * (i / 24.0))
+            cx_a = 356.0 + rad_x * math.cos(ang)
+            cy_a = cy_arc + rad_y * math.sin(ang)
+            if 96 <= cx_a <= 468 and 592 <= cy_a <= 825:
+                c_pts.append(pt(cx_a, cy_a))
+        if len(c_pts) >= 2:
+            fdraw.line(c_pts, fill=contour_col, width=max(1, px(2)))
+
+    # 1b) 비스듬한 긴 방벽 중심선 및 양측 면 좌표 계산
+    bx_tr, by_tr = 452.0, 846.0   # 방벽 우상단 끝
+    bx_bl, by_bl = 112.0, 1138.0  # 방벽 좌하단 끝
+    b_vx, b_vy = bx_bl - bx_tr, by_bl - by_tr
+    b_len = math.hypot(b_vx, b_vy)
+    b_ux, b_uy = b_vx / b_len, b_vy / b_len
+    # 상류(좌상) 법선, 하류(우하 보호 구역) 법선
+    n_up_x, n_up_y = -b_uy, b_ux
+    n_dn_x, n_dn_y = b_uy, -b_ux
+    if n_up_y > 0:
+        n_up_x, n_up_y = -n_up_x, -n_up_y
+        n_dn_x, n_dn_y = -n_dn_x, -n_dn_y
+
+    half_thick_up = 22.0
+    half_thick_dn = 24.0
+    wall_up_tr = (bx_tr + n_up_x * half_thick_up, by_tr + n_up_y * half_thick_up)
+    wall_up_bl = (bx_bl + n_up_x * half_thick_up, by_bl + n_up_y * half_thick_up)
+    wall_dn_tr = (bx_tr + n_dn_x * half_thick_dn, by_tr + n_dn_y * half_thick_dn)
+    wall_dn_bl = (bx_bl + n_dn_x * half_thick_dn, by_bl + n_dn_y * half_thick_dn)
+
+    # 1c) 위에서 내려와 방벽 상류 면을 따라 왼쪽 아래로 꺾여 흘러가는 용암 띠(glow + body)
+    lava_outer_poly = [
+        pt(276, 598),
+        pt(438, 598),
+        pt(436, 796),
+        pt(wall_up_tr[0] - 8, wall_up_tr[1] - 4),
+        pt(wall_up_bl[0] - 4, wall_up_bl[1] - 6),
+        pt(92, 1084),
+        pt(92, 926),
+        pt(254, 788),
+        pt(274, 718),
+    ]
+    lava_inner_poly = [
+        pt(296, 602),
+        pt(418, 602),
+        pt(416, 788),
+        pt(wall_up_tr[0] - 24, wall_up_tr[1] + 2),
+        pt(wall_up_bl[0] + 6, wall_up_bl[1] - 18),
+        pt(98, 1054),
+        pt(98, 954),
+        pt(272, 804),
+        pt(294, 724),
+    ]
+    fdraw.polygon(lava_outer_poly, fill=lava_glow)
+    fdraw.polygon(lava_inner_poly, fill=lava_body)
+
+    # 1d) 비스듬한 긴 방벽 본체 (상류 경사면 + 하류 경사면 + 흙/돌 질감 선 + 외곽선)
+    wall_up_poly = [pt(*wall_up_tr), pt(bx_tr, by_tr), pt(bx_bl, by_bl), pt(*wall_up_bl)]
+    wall_dn_poly = [pt(bx_tr, by_tr), pt(*wall_dn_tr), pt(*wall_dn_bl), pt(bx_bl, by_bl)]
+    wall_outline = [pt(*wall_up_tr), pt(*wall_dn_tr), pt(*wall_dn_bl), pt(*wall_up_bl)]
+    fdraw.polygon(wall_up_poly, fill=barrier_lit)
+    fdraw.polygon(wall_dn_poly, fill=barrier_shade)
+    # 방벽 사면 해칭(흙·돌 제방 입체감)
+    for i in range(1, 12):
+        frac = i / 12.0
+        cx_w = bx_tr + b_vx * frac
+        cy_w = by_tr + b_vy * frac
+        p_a = pt(cx_w + n_up_x * (half_thick_up - 3), cy_w + n_up_y * (half_thick_up - 3))
+        p_b = pt(cx_w + n_dn_x * (half_thick_dn - 3), cy_w + n_dn_y * (half_thick_dn - 3))
+        ldraw.line([p_a, p_b], fill=(84, 76, 72, 145), width=max(1, px(2)))
+    # 방벽 마루(중앙 능선) 및 상류 열기 강조선
+    ldraw.line([pt(bx_tr, by_tr), pt(bx_bl, by_bl)], fill=barrier_ridge, width=max(2, px(3)))
+    ldraw.line([pt(*wall_up_tr), pt(*wall_up_bl)], fill=barrier_heat, width=max(3, px(4)))
+    ldraw.line(wall_outline + [wall_outline[0]], fill=white, width=max(3, px(4)))
+
+    # 1e) 위에서 내려와 방벽을 따라 옆(좌하)으로 꺾여 지나가는 용암 화살표 2줄
+    def _build_deflected_lava_arrow(x_top, y_top, y_bend, wall_offset_up, exit_frac):
+        """위에서 수직 하강 → 방벽 앞 곡선 전환 → 방벽과 나란히 좌하단으로 빠져나가는 경로."""
+        # 방벽과 나란한 목표 직선: wall_up + wall_offset_up * n_up
+        # 직선 위 x = x_top 교점 y 계산
+        ox_tr = wall_up_tr[0] + n_up_x * wall_offset_up
+        oy_tr = wall_up_tr[1] + n_up_y * wall_offset_up
+        t_hit = (x_top - ox_tr) / b_vx
+        y_hit = oy_tr + t_hit * b_vy
+        p_start = (x_top, y_top)
+        p_b0 = (x_top, min(y_bend, y_hit - 68.0))
+        p_ctrl = (x_top, y_hit)
+        # 곡선 합류 지점: 교점에서 방벽 진행 방향으로 68px 내려간 지점
+        p_b2 = (x_top + b_ux * 68.0, y_hit + b_uy * 68.0)
+        p_end = (ox_tr + b_vx * exit_frac, oy_tr + b_vy * exit_frac)
+
+        pts = [p_start, p_b0]
+        steps = 16
+        for i in range(1, steps + 1):
+            u = i / float(steps)
+            inv = 1.0 - u
+            qx = inv * inv * p_b0[0] + 2.0 * inv * u * p_ctrl[0] + u * u * p_b2[0]
+            qy = inv * inv * p_b0[1] + 2.0 * inv * u * p_ctrl[1] + u * u * p_b2[1]
+            pts.append((qx, qy))
+        pts.append(p_end)
+        return pts
+
+    lava_arrow_1 = _build_deflected_lava_arrow(x_top=396.0, y_top=618.0, y_bend=724.0, wall_offset_up=34.0, exit_frac=0.88)
+    lava_arrow_2 = _build_deflected_lava_arrow(x_top=322.0, y_top=618.0, y_bend=730.0, wall_offset_up=86.0, exit_frac=0.81)
+    _draw_bold_arrow(lava_arrow_1, fill_col=lava_arrow, width_logical=9, head_len=28.0, head_half_w=15.0, core_col=lava_core)
+    _draw_bold_arrow(lava_arrow_2, fill_col=lava_arrow, width_logical=9, head_len=28.0, head_half_w=15.0, core_col=lava_core)
+
+    # 1f) 방벽 뒤 보호 구역의 연구소 건물(평면도: 안전 부지 + 박공 지붕 연구동 + 관측 돔)
+    pad_x0, pad_y0, pad_x1, pad_y1 = 274, 1112, 448, 1308
+    fdraw.rectangle([pt(pad_x0, pad_y0), pt(pad_x1, pad_y1)], fill=pad_fill)
+    ldraw.rectangle([pt(pad_x0, pad_y0), pt(pad_x1, pad_y1)], outline=cyan_soft, width=max(2, px(2)))
+
+    # 연구동 지붕 평면 (좌·우 경사면 + 중앙 용마루선)
+    b_x0, b_y0, b_x1, b_y1 = 296, 1138, 426, 1236
+    b_mid_x = (b_x0 + b_x1) // 2
+    fdraw.rectangle([pt(b_x0, b_y0), pt(b_mid_x, b_y1)], fill=building_roof_a)
+    fdraw.rectangle([pt(b_mid_x, b_y0), pt(b_x1, b_y1)], fill=building_roof_b)
+    ldraw.rectangle([pt(b_x0, b_y0), pt(b_x1, b_y1)], outline=white, width=max(3, px(4)))
+    ldraw.line([pt(b_mid_x, b_y0), pt(b_mid_x, b_y1)], fill=white, width=max(3, px(3)))
+    # 지붕 채광창(따뜻한 실내 불빛 암시)
+    for sx_w in (312, 384):
+        fdraw.rectangle([pt(sx_w, 1166), pt(sx_w + 26, 1208)], fill=warm_win_fill)
+        ldraw.rectangle([pt(sx_w, 1166), pt(sx_w + 26, 1208)], outline=warm_win_edge, width=max(2, px(2)))
+
+    # 관측 돔(원형) + 계측 마스트(작은 십자 원)
+    dome_cx, dome_cy, dome_r = 392, 1272, 22
+    fdraw.ellipse([pt(dome_cx - dome_r, dome_cy - dome_r), pt(dome_cx + dome_r, dome_cy + dome_r)], fill=building_roof_a)
+    ldraw.ellipse([pt(dome_cx - dome_r, dome_cy - dome_r), pt(dome_cx + dome_r, dome_cy + dome_r)], outline=white, width=max(2, px(3)))
+    ldraw.line([pt(dome_cx, dome_cy - dome_r + 3), pt(dome_cx, dome_cy + dome_r - 3)], fill=dark_halo, width=max(3, px(5)))
+    ldraw.line([pt(dome_cx, dome_cy - dome_r + 3), pt(dome_cx, dome_cy + dome_r - 3)], fill=white_soft, width=max(1, px(2)))
+
+    mast_cx, mast_cy, mast_r = 324, 1274, 10
+    fdraw.ellipse([pt(mast_cx - mast_r, mast_cy - mast_r), pt(mast_cx + mast_r, mast_cy + mast_r)], fill=building_fill)
+    ldraw.ellipse([pt(mast_cx - mast_r, mast_cy - mast_r), pt(mast_cx + mast_r, mast_cy + mast_r)], outline=cyan_line, width=max(2, px(2)))
+    ldraw.line([pt(mast_cx - 16, mast_cy), pt(mast_cx + 16, mast_cy)], fill=cyan_soft, width=max(1, px(2)))
+    ldraw.line([pt(mast_cx, mast_cy - 16), pt(mast_cx, mast_cy + 16)], fill=cyan_soft, width=max(1, px(2)))
+
+    # =========================================================================
+    # 오른쪽 칸 (x=506..896, y=584..1456): 지붕 단면 비교 (위 완만=재 쌓임 / 아래 가파름=재 미끄러짐)
+    # =========================================================================
+    cx_r = 701
+    # 위/아래 지붕 단면 사이 얇은 수평 구분선
+    ldraw.line([pt(522, 1014), pt(880, 1014)], fill=divider_col, width=max(2, px(2)))
+
+    # 2a) 위쪽 단면: 완만한 지붕 — 무거운 화산재가 두껍게 쌓임
+    g1_y = 972
+    fdraw.rectangle([pt(522, g1_y), pt(880, g1_y + 18)], fill=ground_fill)
+    ldraw.line([pt(522, g1_y), pt(880, g1_y)], fill=white_soft, width=max(2, px(3)))
+
+    # 완만한 지붕 건물 벽·창문
+    w1_x0, w1_x1, w1_y0 = 594, 808, 876
+    fdraw.rectangle([pt(w1_x0, w1_y0), pt(w1_x1, g1_y)], fill=building_fill)
+    ldraw.rectangle([pt(w1_x0, w1_y0), pt(w1_x1, g1_y)], outline=white, width=max(3, px(4)))
+    for wx in (622, 734):
+        fdraw.rectangle([pt(wx, 902), pt(wx + 48, 942)], fill=warm_win_fill)
+        ldraw.rectangle([pt(wx, 902), pt(wx + 48, 942)], outline=warm_win_edge, width=max(2, px(2)))
+
+    # 완만한 지붕 판(약 13도)
+    r1_l_x, r1_r_x = 568, 834
+    r1_eave_y, r1_peak_y = 876, 846
+    r1_thick = 14
+    gentle_roof_poly = [
+        pt(r1_l_x, r1_eave_y - r1_thick),
+        pt(cx_r, r1_peak_y - r1_thick),
+        pt(r1_r_x, r1_eave_y - r1_thick),
+        pt(r1_r_x, r1_eave_y),
+        pt(cx_r, r1_peak_y),
+        pt(r1_l_x, r1_eave_y),
+    ]
+    fdraw.polygon(gentle_roof_poly, fill=gentle_roof_fill)
+    ldraw.line(gentle_roof_poly + [gentle_roof_poly[0]], fill=white, width=max(3, px(4)))
+
+    # 두껍게 쌓인 젖은 화산재 더미(완만한 지붕 위)
+    ash_mound_pts = [
+        pt(r1_l_x + 4, r1_eave_y - r1_thick),
+        pt(592, 818),
+        pt(628, 788),
+        pt(668, 774),
+        pt(cx_r, 766),
+        pt(736, 774),
+        pt(776, 790),
+        pt(810, 818),
+        pt(r1_r_x - 4, r1_eave_y - r1_thick),
+        pt(cx_r, r1_peak_y - r1_thick),
+    ]
+    fdraw.polygon(ash_mound_pts, fill=ash_fill)
+    # 윗층 밝은 재 띠 + 입자 점(질감)
+    ash_crest_pts = ash_mound_pts[:9]
+    ldraw.line(ash_crest_pts, fill=ash_top, width=max(3, px(4)), joint="curve")
+    for ax_d, ay_d, is_light in (
+        (612, 832, False), (642, 808, True), (674, 814, False),
+        (701, 800, True), (728, 812, False), (762, 808, True),
+        (790, 830, False), (660, 828, True), (744, 826, True),
+    ):
+        sr = max(2, px(3))
+        cx_s, cy_s = pt(ax_d, ay_d)
+        fdraw.ellipse([(cx_s - sr, cy_s - sr), (cx_s + sr, cy_s + sr)], fill=ash_light_speck if is_light else ash_speck)
+
+    # 떨어지는 화산재 입자(ASH 라벨 좌우 아래)
+    for fx_a, fy_a in (
+        (560, 718), (588, 738), (618, 716), (646, 734),
+        (756, 732), (784, 716), (814, 742), (836, 720),
+    ):
+        r_a = max(2, px(3.5))
+        cx_a, cy_a = pt(fx_a, fy_a)
+        fdraw.ellipse([(cx_a - r_a, cy_a - r_a), (cx_a + r_a, cy_a + r_a)], fill=ash_top)
+
+    # 무거운 하중 경고 아래 화살표 2개 (완만한 지붕을 아래로 누르는 힘)
+    _draw_bold_arrow([(644, 742), (644, 834)], fill_col=warn_col, width_logical=7, head_len=20.0, head_half_w=11.0)
+    _draw_bold_arrow([(758, 742), (758, 834)], fill_col=warn_col, width_logical=7, head_len=20.0, head_half_w=11.0)
+
+    # 작은 경고 배지 (✕ — 추가 단어 없이 직관적 표시)
+    b1_cx, b1_cy, b_r = 858, 746, 22
+    fdraw.ellipse([pt(b1_cx - b_r, b1_cy - b_r), pt(b1_cx + b_r, b1_cy + b_r)], fill=badge_bg)
+    ldraw.ellipse([pt(b1_cx - b_r, b1_cy - b_r), pt(b1_cx + b_r, b1_cy + b_r)], outline=warn_col, width=max(2, px(3)))
+    ldraw.line([pt(b1_cx - 9, b1_cy - 9), pt(b1_cx + 9, b1_cy + 9)], fill=warn_col, width=max(3, px(4)))
+    ldraw.line([pt(b1_cx + 9, b1_cy - 9), pt(b1_cx - 9, b1_cy + 9)], fill=warn_col, width=max(3, px(4)))
+
+    # 2b) 아래쪽 단면: 가파른 지붕 — 재가 양옆으로 깔끔하게 미끄러져 떨어짐
+    g2_y = 1326
+    fdraw.rectangle([pt(522, g2_y), pt(880, g2_y + 18)], fill=ground_fill)
+    ldraw.line([pt(522, g2_y), pt(880, g2_y)], fill=white_soft, width=max(2, px(3)))
+
+    # 가파른 지붕 건물 벽·창문
+    w2_x0, w2_x1, w2_y0 = 616, 786, 1234
+    fdraw.rectangle([pt(w2_x0, w2_y0), pt(w2_x1, g2_y)], fill=building_fill)
+    ldraw.rectangle([pt(w2_x0, w2_y0), pt(w2_x1, g2_y)], outline=white, width=max(3, px(4)))
+    for wx in (638, 722):
+        fdraw.rectangle([pt(wx, 1260), pt(wx + 42, 1298)], fill=warm_win_fill)
+        ldraw.rectangle([pt(wx, 1260), pt(wx + 42, 1298)], outline=warm_win_edge, width=max(2, px(2)))
+
+    # 가파른 지붕 삼각 내부(박공) + 두꺼운 매끈한 지붕 경사판(약 53도)
+    r2_l_x, r2_r_x = 574, 828
+    r2_eave_y, r2_peak_y = 1234, 1062
+    r2_thick = 18
+    fdraw.polygon([pt(w2_x0, w2_y0), pt(cx_r, r2_peak_y + r2_thick), pt(w2_x1, w2_y0)], fill=(30, 48, 70, 185))
+    ldraw.line([pt(w2_x0, w2_y0), pt(cx_r, r2_peak_y + r2_thick), pt(w2_x1, w2_y0)], fill=white_soft, width=max(2, px(2)))
+
+    steep_roof_poly = [
+        pt(r2_l_x, r2_eave_y),
+        pt(cx_r, r2_peak_y),
+        pt(r2_r_x, r2_eave_y),
+        pt(r2_r_x - 16, r2_eave_y),
+        pt(cx_r, r2_peak_y + r2_thick + 6),
+        pt(r2_l_x + 16, r2_eave_y),
+    ]
+    fdraw.polygon(steep_roof_poly, fill=steep_roof_fill)
+    ldraw.line(steep_roof_poly + [steep_roof_poly[0]], fill=white, width=max(3, px(4)))
+
+    # 가파른 지붕 양옆으로 미끄러져 바닥 바깥에 쌓인 작은 재 더미
+    left_shed_ash = [pt(514, g2_y), pt(530, g2_y - 24), pt(554, g2_y - 18), pt(572, g2_y)]
+    right_shed_ash = [pt(830, g2_y), pt(848, g2_y - 18), pt(872, g2_y - 24), pt(888, g2_y)]
+    fdraw.polygon(left_shed_ash, fill=ash_fill)
+    fdraw.polygon(right_shed_ash, fill=ash_fill)
+    ldraw.line(left_shed_ash, fill=ash_top, width=max(2, px(2)))
+    ldraw.line(right_shed_ash, fill=ash_top, width=max(2, px(2)))
+
+    # 양쪽 가파른 경사를 따라 미끄러져 내려가는 시안 화살표 2개 + 떨어지는 작은 재 조각
+    _draw_bold_arrow([(676, 1068), (546, 1244)], fill_col=cyan_line, width_logical=8, head_len=24.0, head_half_w=13.0)
+    _draw_bold_arrow([(726, 1068), (856, 1244)], fill_col=cyan_line, width_logical=8, head_len=24.0, head_half_w=13.0)
+    for fx_s, fy_s in ((544, 1266), (558, 1280), (858, 1266), (844, 1280)):
+        r_s = max(2, px(3.5))
+        cx_s, cy_s = pt(fx_s, fy_s)
+        fdraw.ellipse([(cx_s - r_s, cy_s - r_s), (cx_s + r_s, cy_s + r_s)], fill=ash_top)
+
+    # 작은 통과 배지 (✓ — 추가 단어 없이 직관적 표시)
+    b2_cx, b2_cy = 858, 1080
+    fdraw.ellipse([pt(b2_cx - b_r, b2_cy - b_r), pt(b2_cx + b_r, b2_cy + b_r)], fill=badge_bg)
+    ldraw.ellipse([pt(b2_cx - b_r, b2_cy - b_r), pt(b2_cx + b_r, b2_cy + b_r)], outline=cyan_line, width=max(2, px(3)))
+    ldraw.line(
+        [pt(b2_cx - 10, b2_cy + 1), pt(b2_cx - 3, b2_cy + 9), pt(b2_cx + 11, b2_cy - 8)],
+        fill=cyan_line,
+        width=max(3, px(4)),
+        joint="curve",
+    )
+
+    # 3) 4개 라벨 → 대상 지시선 (겹침·관통 없음)
+    # LAVA: 오른쪽 변에서 상류 용암 흐름으로
+    lava_cy, lava_rect = label_boxes[0][2], label_boxes[0][3]
+    _draw_leader([(lava_rect[2] + px(2), lava_cy)], (304, 668))
+
+    # BARRIER: 윗변 중앙에서 비스듬한 방벽 중앙부로 수직 연결(건물 왼쪽 여유 공간 통과)
+    bar_cx, bar_rect = label_boxes[1][1], label_boxes[1][3]
+    t_bar = (bx_tr - (bar_cx / sx)) / (bx_tr - bx_bl)
+    t_bar = max(0.15, min(0.85, t_bar))
+    bar_target_x = bx_tr + b_vx * t_bar
+    bar_target_y = by_tr + b_vy * t_bar
+    _draw_leader([(bar_cx, bar_rect[1] - px(2))], (bar_target_x, bar_target_y))
+
+    # ASH: 아랫변 중앙에서 완만한 지붕 위 두꺼운 재 더미 중앙으로
+    ash_cx, ash_rect = label_boxes[2][1], label_boxes[2][3]
+    _draw_leader([(ash_cx, ash_rect[3] + px(2))], (cx_r, 792))
+
+    # ROOF: 왼쪽 변에서 건물 벽 왼쪽을 돌아 가파른 지붕 경사판 단면으로
+    roof_cy, roof_rect = label_boxes[3][2], label_boxes[3][3]
+    elbow_x_px = min(px(596), roof_rect[0] - px(14))
+    _draw_leader([(roof_rect[0] - px(2), roof_cy), (elbow_x_px, roof_cy)], (596, 1212))
+
+    # 4) 최상단 레이어: 통일된 박스 스타일·단일 큰 글자 크기(>=36px) 한 단어 라벨 4개
+    border_w = max(2, px(3))
+    for text, cx, cy, rect in label_boxes:
+        tdraw.rectangle(
+            [(rect[0], rect[1]), (rect[2], rect[3])],
+            fill=LABEL_BOX_FILL_RGBA,
+            outline=LABEL_BOX_BORDER_RGBA,
+            width=border_w,
+        )
+        tdraw.text((cx, cy), text, fill=white, font=label_font, anchor="mm")
+
+    out_img = Image.alpha_composite(
+        Image.alpha_composite(Image.alpha_composite(base, fill_layer), line_layer),
+        label_layer,
+    )
+    os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+    out_img.save(out_png, format="PNG")
+    return out_png
+
+
 def render_cross_section_diagram(
     out_png,
     width=TARGET_WIDTH,
@@ -2108,6 +2615,7 @@ def render_cross_section_diagram(
       - 'arctic_air_gap' (기본, EP-001): GAP·STEEL LEGS·BEDROCK·ICE CLIFF + 세로 브래킷 + 바람 화살표
       - 'desert_windcatcher' (EP-002): WIND·EARTH·SHADE·AIRFLOW + 바람탑 공기 흐름 + 두꺼운 흙벽 열 저장
       - 'airform_dome' (EP-008): FABRIC·FOAM·STEEL·CONCRETE 4층 반구 단면 + 원형 콘크리트 링 기초 + 곡면 바람 화살표
+      - 'lava_barrier' (EP-006): LAVA·BARRIER·ASH·ROOF 2칸 도해(왼쪽 방벽 평면도 + 오른쪽 지붕 단면 비교)
     선·화살표·해칭이 어떤 라벨 상자도 지나가지 않도록 사전에 경계를 계산해 회피한다.
     """
     norm_variant = str(variant or DIAGRAM_VARIANT_ARCTIC).strip().lower()
@@ -2123,6 +2631,14 @@ def render_cross_section_diagram(
         )
     if norm_variant == DIAGRAM_VARIANT_AIRFORM_DOME:
         return _render_airform_dome_diagram(
+            out_png,
+            width=width,
+            height=height,
+            bg_alpha=bg_alpha,
+            labels=labels,
+        )
+    if norm_variant == DIAGRAM_VARIANT_LAVA_BARRIER:
+        return _render_lava_barrier_diagram(
             out_png,
             width=width,
             height=height,
