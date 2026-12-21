@@ -217,28 +217,36 @@
         "type": "pan_right",
         "rate_per_sec": 0.04
       },
-      "callout": null
+      "callout": null,
+      "source": "clip_5",
+      "source_start": 1
     },
     {
       "clip": 5,
       "text": "Furniture goes in, and life moves in.",
       "scale": 1.3,
       "anchor_y": 0.62,
-      "callout": null
+      "callout": null,
+      "source": "clip_6",
+      "source_start": 0
     },
     {
       "clip": 5,
       "text": "And then the storm season arrives.",
       "scale": 1,
       "anchor_y": 0.5,
-      "callout": null
+      "callout": null,
+      "source": "clip_6",
+      "source_start": 2.35
     },
     {
       "clip": 6,
       "text": "Palms bend and rain hammers the coast.",
       "scale": 1.18,
       "anchor_y": 0.58,
-      "callout": null
+      "callout": null,
+      "source": "clip_6",
+      "source_start": 4.166
     },
     {
       "clip": 6,
@@ -253,7 +261,9 @@
         "y_ratio": 0.3,
         "target_y_ratio": 0.55,
         "duration_sec": 1.8
-      }
+      },
+      "source": "clip_6",
+      "source_start": 6.388
     },
     {
       "clip": 6,
@@ -264,7 +274,9 @@
         "type": "hold",
         "rate_per_sec": 0
       },
-      "callout": null
+      "callout": null,
+      "source": "clip_6",
+      "source_start": 7.9
     }
   ],
   "voice": "en-US-AndrewNeural",
