@@ -1475,6 +1475,160 @@ class TimelapseUnitTest(unittest.TestCase):
                 # reveal_end 왼쪽 시안 악센트 바 확인
                 self.assertGreater(rim.getpixel((1, 960))[2], 200)
 
+    def test_render_lava_barrier_diagram_inset_full_and_reveal_end(self):
+        # EP-006용 lava_barrier 2칸 도해 정규화, 기본 4개 한 단어 라벨(LAVA·BARRIER·ASH·ROOF), inset/full/reveal_end 검증
+        norm_ep006 = make_timelapse.normalize_overlays(
+            [
+                {
+                    "id": "lava_barrier_inset",
+                    "type": "cross_section",
+                    "layout": "inset",
+                    "position": "top_right",
+                    "variant": "lava_barrier",
+                    "labels": ["LAVA", "BARRIER", "ASH", "ROOF"],
+                    "start_beat": 6,
+                    "end_beat": 8,
+                    "duration_sec": 3.0,
+                    "bg_alpha": 212,
+                }
+            ],
+            beat_count=21,
+        )
+        self.assertEqual(len(norm_ep006), 1)
+        ov = norm_ep006[0]
+        self.assertEqual(ov["variant"], "lava_barrier")
+        self.assertEqual(ov["layout"], "inset")
+        self.assertEqual(ov["position"], "top_right")
+        self.assertEqual(ov["labels"], ["LAVA", "BARRIER", "ASH", "ROOF"])
+
+        # labels 생략 시 기본값 LAVA·BARRIER·ASH·ROOF 자동 적용
+        norm_default = make_timelapse.normalize_overlays(
+            [{"type": "cross_section", "layout": "full", "variant": "lava_barrier", "start_beat": 0}],
+            beat_count=5,
+        )
+        self.assertEqual(norm_default[0]["labels"], ["LAVA", "BARRIER", "ASH", "ROOF"])
+
+        # 라벨 개수 오류 거부
+        with self.assertRaises(ValueError):
+            make_timelapse.normalize_overlays(
+                [{"type": "cross_section", "variant": "lava_barrier", "labels": ["LAVA", "BARRIER"], "start_beat": 0}],
+                beat_count=5,
+            )
+
+        # inset 배치가 9:16 위 자막 자리(subtitle_pos_ratio=0.15/0.18)와 오른쪽 12%·아래 20%를 가리지 않는지 확인
+        for sub_ratio in (0.15, 0.18):
+            sub_bounds = make_timelapse.compute_subtitle_block_bounds(1080, 1920, subtitle_pos_ratio=sub_ratio, line_count=2)
+            for pos in ("top_right", "top_left", "mid_left"):
+                geom = make_timelapse.compute_overlay_layout_geometry(
+                    layout="inset", width=1080, height=1920, subtitle_pos_ratio=sub_ratio, position=pos
+                )
+                cx0, cy0, cx1, cy1 = geom["content_box"]
+                self.assertGreater(cy0, sub_bounds["bottom_y"] + 15)
+                self.assertLessEqual(cx1, math.floor(1080 * 0.88))
+                self.assertLessEqual(cy1, math.floor(1920 * 0.80))
+
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) full 레이아웃 렌더링 + 안전영역 + 좌/우 2칸 핵심 요소 색상 검증
+            full_png = os.path.join(td, "ep006_lava_barrier_full.png")
+            make_timelapse.render_overlay_diagram_for_layout(
+                full_png,
+                layout="full",
+                variant="lava_barrier",
+                labels=["LAVA", "BARRIER", "ASH", "ROOF"],
+                bg_alpha=212,
+                subtitle_pos_ratio=0.15,
+            )
+            self.assertTrue(os.path.isfile(full_png))
+            self.assertGreater(os.path.getsize(full_png), 10000)
+
+            with Image.open(full_png) as im:
+                self.assertEqual(im.size, (1080, 1920))
+                self.assertEqual(im.mode, "RGBA")
+                # 위 자막 자리(0~520)·오른쪽 12%(>=950)·아래 20%(>=1536) 안전영역 비침범 확인
+                for safe_xy in ((50, 50), (540, 280), (540, 480), (1020, 1000), (540, 1700)):
+                    self.assertEqual(im.getpixel(safe_xy)[3], 212)
+
+                # 왼쪽 칸 상류 용암 흐름(주황-빨강: R > B + 60)
+                p_lava = im.getpixel((358, 690))
+                self.assertGreater(p_lava[0], 140)
+                self.assertGreater(p_lava[0] - p_lava[2], 60)
+
+                # 왼쪽 칸 방벽 뒤 건물 창문(따뜻한 노랑: R, G 높음)
+                p_bldg_win = im.getpixel((325, 1188))
+                self.assertGreater(p_bldg_win[0], 150)
+                self.assertGreater(p_bldg_win[1], 130)
+
+                # 오른쪽 칸 위 완만한 지붕 위 화산재 더미(회색 균형 톤)
+                p_ash = im.getpixel((680, 804))
+                self.assertGreater(p_ash[0], 110)
+                self.assertLess(abs(p_ash[0] - p_ash[2]), 35)
+
+                # 오른쪽 칸 아래 가파른 지붕 미끄러짐 시안 화살표(B > R + 60)
+                p_slide = im.getpixel((611, 1156))
+                self.assertGreater(p_slide[2], 170)
+                self.assertGreater(p_slide[2] - p_slide[0], 50)
+
+            # 2) inset 레이아웃 렌더링 크기·테두리 확인
+            inset_png = os.path.join(td, "ep006_lava_barrier_inset.png")
+            make_timelapse.render_overlay_diagram_for_layout(
+                inset_png,
+                layout="inset",
+                variant="lava_barrier",
+                labels=["LAVA", "BARRIER", "ASH", "ROOF"],
+                bg_alpha=212,
+                subtitle_pos_ratio=0.15,
+                position="top_right",
+            )
+            self.assertTrue(os.path.isfile(inset_png))
+            self.assertGreater(os.path.getsize(inset_png), 5000)
+            with Image.open(inset_png) as iim:
+                self.assertEqual(iim.size, (454, 490))
+                self.assertEqual(iim.mode, "RGBA")
+                # inset 시안 외곽선 확인
+                self.assertGreater(iim.getpixel((1, 245))[2], 200)
+
+            # 3) reveal_end 레이아웃 렌더링 크기·시안 악센트 바 확인
+            rev_png = os.path.join(td, "ep006_lava_barrier_reveal_end.png")
+            make_timelapse.render_overlay_diagram_for_layout(
+                rev_png,
+                layout="reveal_end",
+                variant="lava_barrier",
+                labels=["LAVA", "BARRIER", "ASH", "ROOF"],
+                bg_alpha=212,
+                subtitle_pos_ratio=0.15,
+            )
+            self.assertTrue(os.path.isfile(rev_png))
+            with Image.open(rev_png) as rim:
+                self.assertEqual(rim.size, (1080, 1920))
+                self.assertEqual(rim.mode, "RGBA")
+                self.assertGreater(rim.getpixel((1, 960))[2], 200)
+
+        # build_filter_complex에서 EP-006 기준(subtitle_pos_ratio=0.15) inset 필터가 정상 생성되는지 확인
+        infos = [{"duration": 8.0, "width": 720, "height": 1280, "has_audio": True} for _ in range(7)]
+        tracks = [
+            {"beat_index": 0, "clip": 0, "start_sec": 0.1, "end_sec": 2.0, "punch_scale": 1.0, "anchor_y": 0.5, "audio_path": "b0.wav"},
+            {"beat_index": 1, "clip": 2, "start_sec": 16.0, "end_sec": 19.0, "punch_scale": 1.18, "anchor_y": 0.58, "audio_path": "b1.wav"},
+        ]
+        plan = make_timelapse.build_filter_complex(
+            infos,
+            narration_tracks=tracks,
+            overlay_inputs=[
+                {
+                    "id": "lava_barrier_inset",
+                    "type": "cross_section",
+                    "layout": "inset",
+                    "position": "top_right",
+                    "variant": "lava_barrier",
+                    "start_sec": 16.0,
+                    "end_sec": 19.0,
+                }
+            ],
+            subtitle_pos_ratio=0.15,
+        )
+        self.assertIn("overlay=486:432:", plan["filter_complex"])
+
     def test_overlay_layouts_validation_geometry_safe_zones_and_rendering(self):
         # 기본 layout은 full, ep001/ep002 하위 호환 확인
         norm_def = make_timelapse.normalize_overlays(
